@@ -10,7 +10,7 @@ enum ReversibleChange: Sendable {
     /// Private items moved, with the folder each came from.
     case vaultMoved([VaultNamedMove])
     case publicRenamed([PathPair])
-    case vaultRenamed([VaultName])
+    case vaultRenamed([VaultNamedMove])
     /// Recently Deleted identifiers of public items.
     case publicTrashed([UUID])
     case vaultTrashed([UUID])
@@ -29,7 +29,6 @@ enum ReversibleChange: Sendable {
     struct PathPair: Sendable, Equatable { var from: String; var to: String }
     struct PublicTone: Sendable, Equatable { var path: String; var from: String?; var to: String? }
     struct VaultTone: Sendable, Equatable { var id: UUID; var from: String?; var to: String? }
-    struct VaultName: Sendable, Equatable { var id: UUID; var from: String; var to: String }
 
     func hasWitnesses(in receipts: [String: PublicFileIdentity]) -> Bool {
         switch self {
@@ -285,10 +284,9 @@ extension AppModel {
             do { try await relocatePublicReferences(Swift.zip(pairs, renamed).map { ($0.0.to, Optional($0.1)) }) } catch { job.fail("Albums and playback positions", error) }
             return .publicRenamed(Swift.zip(pairs, renamed).map { .init(from: $0.0.to, to: $0.1) })
         case .vaultRenamed(let names):
-            var map: [UUID: String] = [:]
-            for name in names { map[name.id] = name.from }
-            try await vault.rename(map, session: session)
-            return .vaultRenamed(names.map { .init(id: $0.id, from: $0.to, to: $0.from) })
+            guard let session else { throw FMError.locked }
+            let returned = try await vault.moveWithNames(names, session: session, exactNames: true)
+            return .vaultRenamed(Swift.zip(names, returned).map { $0.0.reversed(after: $0.1) })
         case .publicTrashed(let ids):
             var restored: [String] = []
             for id in ids {

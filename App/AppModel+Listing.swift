@@ -7,6 +7,7 @@ extension AppModel {
     // MARK: Reading
 
     func refresh() async {
+        guard !windowClosed else { return }
         loadTask?.cancel()
         stopReadingLengths()
         let requestID = UUID(); refreshID = requestID
@@ -19,15 +20,15 @@ extension AppModel {
         loadTask = work
         do {
             let rows = try await work.value
-            guard folderReadOrigin == origin else { return }
+            guard !windowClosed, folderReadOrigin == origin else { return }
             // A folder deleted elsewhere can read as an empty one.
             if rows.entries.isEmpty, await place.lost() { return }
-            guard folderReadOrigin == origin else { return }
+            guard !windowClosed, folderReadOrigin == origin else { return }
             // Manual places arrive with the listing, so the place never shows another order first.
             if effectiveSort == .manual {
                 let rankRequest = manualRankRequest
                 let ranks = await place.ranks(for: rows.entries)
-                guard folderReadOrigin == origin else { return }
+                guard !windowClosed, folderReadOrigin == origin else { return }
                 if effectiveSort == .manual, manualRankRequest == rankRequest { manualOrder = ranks }
             }
             entriesArtwork = rows.artwork
@@ -37,9 +38,9 @@ extension AppModel {
             if destination == .trash { trashCount = rows.entries.count }
             else if breadcrumbs.isEmpty, destination == .files { await refreshTrashCount() }
         } catch is CancellationError {} catch {
-            guard folderReadOrigin == origin else { return }
+            guard !windowClosed, folderReadOrigin == origin else { return }
             if await place.lost() { return }
-            guard folderReadOrigin == origin else { return }
+            guard !windowClosed, folderReadOrigin == origin else { return }
             // Rows already on screen stay, with a word about it; otherwise the place itself says why it is empty.
             if entriesContext == origin.context { notice = FileJob.message(error) }
             else { listingFailure = ListingFailure(context: origin.context, message: FileJob.message(error)) }
@@ -50,7 +51,7 @@ extension AppModel {
         let token = epoch, privateMode = inVault
         let count: Int?
         if privateMode { count = try? await vault.trashedCount() } else { count = await publicStore.trashedCount() }
-        guard token == epoch, privateMode == inVault, trashCount != count else { return }
+        guard !windowClosed, token == epoch, privateMode == inVault, trashCount != count else { return }
         trashCount = count
     }
 
@@ -86,6 +87,7 @@ extension AppModel {
     }
     /// Re-arranges the listing off the main actor. Only the newest request publishes.
     func updateVisible(debounce: Bool = false) {
+        guard !windowClosed else { return }
         visibilityTask?.cancel()
         let request = UUID(); visibilityID = request
         let context = searchResults == nil ? entriesContext : searchResultsContext
@@ -118,7 +120,7 @@ extension AppModel {
             do {
                 if debounce { try await Task.sleep(for: .milliseconds(120)) }
                 let outcome = try await BackgroundWork.run { try Self.arrange(work) }
-                guard epoch == token, visibilityID == request, context == listingContext else { return }
+                guard !windowClosed, epoch == token, visibilityID == request, context == listingContext else { return }
                 if let whole = outcome.whole { wholeOrder = whole }
                 if let next = outcome.listing { publish(next) }
                 // Rows picked while this ran are in neither set and are judged by the next arrangement.
@@ -209,6 +211,7 @@ extension AppModel {
     // MARK: Searching
 
     func searchChanged() {
+        guard !windowClosed else { return }
         searchTask?.cancel()
         let request = UUID(); searchRequest = request
         guard searchingEverywhere, destination.explorer else {

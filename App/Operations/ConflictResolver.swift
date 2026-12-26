@@ -33,7 +33,8 @@ struct ConflictQuestion: Identifiable {
 extension AppModel {
     /// Asks once and waits for the answer; nil means Cancel. Questions are asked one at a time.
     func askConflict(names: [String], folder: String, verb: String, canReplace: Bool = true) async -> ConflictPolicy? {
-        await withCheckedContinuation { continuation in
+        guard !windowClosed else { return nil }
+        return await withCheckedContinuation { continuation in
             let question = ConflictQuestion(names: names, folder: folder, verb: verb, canReplace: canReplace, answer: continuation)
             if conflict == nil && conflictPresentation == nil { conflict = question } else { conflictQueue.append(question) }
         }

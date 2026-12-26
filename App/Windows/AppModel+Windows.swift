@@ -68,6 +68,7 @@ extension AppModel {
 
     /// Shows what the window was opened for. Called when its scene is known, which can be before or after `start`.
     func arrive() async {
+        guard !windowClosed else { return }
         guard let arrival else { await start(); center.rememberWindows(); return }
         self.arrival = nil
         arriving = true
@@ -84,7 +85,7 @@ extension AppModel {
                 openedForLibrary = true
             }
             await start()
-            guard inVault == wanted.secret, wanted.session == nil || wanted.session == privateAlbumSession else { return }
+            guard !windowClosed, inVault == wanted.secret, wanted.session == nil || wanted.session == privateAlbumSession else { return }
             await show(wanted.request)
         }
     }
@@ -126,10 +127,10 @@ extension AppModel {
         switch request {
         case .place(let location): await show(location)
         case .file(let entry, let location):
-            await show(location)
-            let origin = fileInteractionSession
+            let origin = fileInteractionSession, request = UUID()
+            await show(location, request: request)
             await visibilityTask?.value
-            guard origin == fileInteractionSession else { return }
+            guard !windowClosed, origin == fileInteractionSession, navigationRequest == request else { return }
             openedFrom = nil
             source.open(listing.context == listingContext ? listing.entry(entry.id) ?? entry : entry)
         case .tab(let id, _):
@@ -137,13 +138,14 @@ extension AppModel {
             activeBrowser.take(id)
         }
     }
-    private func show(_ location: ExplorerLocation) async {
-        navigationRequest = UUID()
+    private func show(_ location: ExplorerLocation, request: UUID = UUID()) async {
+        guard !windowClosed else { return }
+        navigationRequest = request
         breadcrumbs = location.breadcrumbs; destination = location.destination
         await refresh()
     }
     private func show(_ place: WindowPlace) async {
-        guard !inVault, !unlockPrompt else { return }
+        guard !windowClosed, !inVault, !unlockPrompt else { return }
         var folders: [ExplorerEntry] = []
         switch place.kind {
         case .files:
@@ -154,17 +156,21 @@ extension AppModel {
         case .albums: if let album = place.album { folders = FileAlbum.chain(to: album, in: playlists).map { AlbumSource.row($0, in: $0.parentID) } }
         case .trash: break
         }
-        await show(ExplorerLocation(destination: place.kind == .trash ? .trash : place.kind == .albums ? .albums : .files, breadcrumbs: folders))
+        let origin = fileInteractionSession, request = UUID()
+        await show(ExplorerLocation(destination: place.kind == .trash ? .trash : place.kind == .albums ? .albums : .files, breadcrumbs: folders), request: request)
+        guard !windowClosed, origin == fileInteractionSession, navigationRequest == request else { return }
         if let path = place.document, !inVault, let url = try? publicStore.fileURL(path) {
-            let origin = fileInteractionSession
             let found = await BackgroundWork.runOrEmpty { () -> ExplorerEntry? in
                 guard let values = try? url.freshResourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]), values.isRegularFile == true else { return nil }
                 return ExplorerEntry(id: path, name: url.lastPathComponent, kind: FileKind(extension: url.pathExtension), size: Int64(values.fileSize ?? 0),
                                      modified: values.contentModificationDate ?? .distantPast, publicPath: path, publicIdentity: PublicFileIdentity.read(url))
             }
-            if let found, !MediaStage.supported(found), let file = try? await open(found), origin == fileInteractionSession, opened == nil, !unlockPrompt { presentPreview(file) }
+            if let found, !MediaStage.supported(found), !windowClosed, let file = try? await open(found) {
+                if !windowClosed, origin == fileInteractionSession, navigationRequest == request, opened == nil, !unlockPrompt { presentPreview(file) }
+                else if let reader = file.reader { await vault.release(reader) }
+            }
         }
-        if place.browsing, !inVault, !unlockPrompt { openBrowser() }
+        if !windowClosed, place.browsing, !inVault, !unlockPrompt, origin == fileInteractionSession, navigationRequest == request { openBrowser() }
     }
 
     // MARK: Remembering
@@ -175,7 +181,7 @@ extension AppModel {
         if inVault, hidden == nil { return WindowPlace() }
         let crumbs = hidden?.breadcrumbs ?? breadcrumbs, shown = hidden?.destination ?? destination
         let document = hidden.map { $0.opened?.entry ?? $0.parked?.entry } ?? (opened?.entry ?? parkedDocument?.entry)
-        let covered = shown == .browser ? (hidden == nil ? behindBrowser : nil) ?? .files : shown
+        let covered = shown == .browser ? (hidden?.behindBrowser ?? (hidden == nil ? behindBrowser : nil)) ?? .files : shown
         let kind: WindowPlace.Kind = covered == .trash ? .trash : crumbs.first?.albumID != nil || covered == .albums ? .albums : .files
         return WindowPlace(kind: kind, folder: crumbs.last?.publicPath ?? "", album: crumbs.last?.albumID,
                            document: document.flatMap { $0.vaultID == nil && !$0.inTrash ? $0.publicPath : nil }, browsing: shown == .browser)
@@ -197,15 +203,26 @@ extension AppModel {
     }
     /// Players, pages, readers and timers of a closed window end. Its file operations go on.
     func endWindow() {
+        // Invalidate presentation, not the file-session token: already accepted
+        // operations must still finish and publish their receipts.
+        navigationRequest = UUID(); refreshID = UUID(); visibilityID = UUID(); searchRequest = UUID(); exportPresentation = UUID()
+        refreshAfterJobs?.cancel(); refreshAfterJobs = nil
         folderWatcher.watch(nil)
         dropConflicts()
-        loadTask?.cancel(); searchTask?.cancel(); visibilityTask?.cancel(); stopReadingLengths()
+        loadTask?.cancel(); loadTask = nil; searchTask?.cancel(); searchTask = nil; visibilityTask?.cancel(); visibilityTask = nil; stopReadingLengths()
+        loading = false; searching = false; filtering = false
         documentPicker.dismiss()
         stage.closeAll()
         closePreview()
         parkedDocument = nil; publicPlace = nil; sheet = nil
+        prompt = nil; promptText = ""; confirmation = nil; question = nil; textQuestion = nil
+        thumbnailCandidate = nil; descriptionCandidate = nil; playlistCandidate = nil; albumSheet = nil
+        notice = nil; toast = nil; dragRefusal = nil; operationsShown = false; pictureGroupsShown = false
+        photoImportContext = nil; importingPhotos = false; pickedPhotos = []
+        pictureGroupOpenGeneration = UUID()
         ownBrowser?.windowClosed(); privateBrowser?.windowClosed()
-        ownBrowser = nil
+        ownBrowser = nil; privateBrowser = nil
+        PrivacyShield.shared.hide(scene)
         titleWatch = nil
     }
 
@@ -241,7 +258,7 @@ extension AppModel {
     }
     /// The tab moves to its new window once that is there: a web page is in one window only.
     func openTabInNewWindow(_ id: UUID) {
-        guard canOpenWindows, activeBrowser.tab(id)?.address != "about:blank" else { return }
+        guard !windowClosed, canOpenWindows, let tab = activeBrowser.tab(id), tab.address != "about:blank" else { return }
         center.openWindow(.tab(id, incognito: activeBrowser.incognito), from: self)
     }
     /// The keyboard's command: the one selected item, or what is open.

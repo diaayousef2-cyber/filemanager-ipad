@@ -28,7 +28,7 @@ public struct VaultNamedMove: Equatable, Sendable {
         Self(id: id, expected: .init(item), parent: expected.parent, name: expected.name)
     }
 
-    static func planned(_ moves: [Self], in inventory: Inventory) throws -> (results: [LibraryItem], edits: [LibraryItem]) {
+    static func planned(_ moves: [Self], in inventory: Inventory, exactNames: Bool = false) throws -> (results: [LibraryItem], edits: [LibraryItem]) {
         let moving = Set(moves.map(\.id))
         guard moving.count == moves.count else { throw FMError.invalidData }
         var reserved: [UUID?: Set<String>] = [:]
@@ -38,7 +38,7 @@ public struct VaultNamedMove: Equatable, Sendable {
             if index & 255 == 0 { try Task.checkCancellation() }
             guard var item = inventory[move.id], inventory.isVisible(item.id),
                   VaultMoveLocation(item) == move.expected, inventory.isLiveFolder(move.parent) else { throw FMError.conflict }
-            let name = try FileNaming.unique(move.name, folder: item.folder) { candidate in
+            func taken(_ candidate: String) -> Bool {
                 let key = FileNaming.key(candidate)
                 if reserved[move.parent]?.contains(key) == true { return true }
                 // Moving a batch out of the way allows genuine swaps without a
@@ -46,6 +46,12 @@ public struct VaultNamedMove: Equatable, Sendable {
                 if let owner = inventory.owner(ofName: key, in: move.parent) { return !moving.contains(owner) }
                 return false
             }
+            let name: String
+            if exactNames {
+                try PathPolicy.filename(move.name)
+                guard !taken(move.name) else { throw FMError.nameTaken }
+                name = move.name
+            } else { name = try FileNaming.unique(move.name, folder: item.folder, taken: taken) }
             reserved[move.parent, default: []].insert(FileNaming.key(name))
             if item.parent != move.parent || item.name != name {
                 item.parent = move.parent; item.name = name; edits.append(item)

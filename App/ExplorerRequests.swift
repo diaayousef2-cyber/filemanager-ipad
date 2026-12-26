@@ -11,7 +11,7 @@ struct ExplorerPresentationScope: Equatable, Sendable {
         Self(presentation: model.presentationID, interaction: model.fileInteractionSession, privateSession: model.privateAlbumSession)
     }
     @MainActor func permitsInteraction(in model: AppModel) -> Bool {
-        self == Self.current(model) && !model.obscured && !model.unlockPrompt && (!model.inVault || !model.captured)
+        self == Self.current(model) && !model.windowClosed && !model.obscured && !model.unlockPrompt && (!model.inVault || !model.captured)
     }
 }
 

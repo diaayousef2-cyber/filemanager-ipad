@@ -198,9 +198,9 @@ extension VaultStore {
     }
     /// Metadata only. Validate the entire resulting graph before one durable commit;
     /// never return a half-moved group or spend a journal write per selected folder.
-    public func moveWithNames(_ moves: [VaultNamedMove], session token: UUID?) throws -> [LibraryItem] {
+    public func moveWithNames(_ moves: [VaultNamedMove], session token: UUID?, exactNames: Bool = false) throws -> [LibraryItem] {
         let inventory = try current(session: token).inventory
-        let plan = try VaultNamedMove.planned(moves, in: inventory)
+        let plan = try VaultNamedMove.planned(moves, in: inventory, exactNames: exactNames)
         try commit(InventoryChange(upserts: plan.edits))
         return plan.results
     }

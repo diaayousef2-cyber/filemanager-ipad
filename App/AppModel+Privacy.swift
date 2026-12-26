@@ -121,7 +121,7 @@ extension AppModel {
             for window in center.openWindows where window.unlockPrompt { window.enterOpenLibrary() }
         }
         await pendingLock?.value
-        guard token == epoch, !captured else { throw FMError.locked }
+        guard token == epoch, !windowClosed, !captured else { throw FMError.locked }
         let (session, value) = try await authenticate()
         try await enterVault(token: token, session: session)
         return value
@@ -146,9 +146,9 @@ extension AppModel {
 
     private func finishOpeningVault(token: UUID, session: UUID) async throws {
         func verify() async throws {
-            guard token == epoch, !captured else { throw FMError.locked }
+            guard token == epoch, !windowClosed, !captured else { throw FMError.locked }
             let matches = await vault.matchesSession(session)
-            guard matches, token == epoch, !captured else { throw FMError.locked }
+            guard matches, token == epoch, !windowClosed, !captured else { throw FMError.locked }
         }
         try await verify()
         var state = try await vault.browserState()
@@ -168,7 +168,7 @@ extension AppModel {
         let workspaceSet = Set(sealedWorkspaces)
         let candidates = sealedWorkspaces + center.sealedTexts.filter { !workspaceSet.contains($0) }
         for sealed in candidates {
-            guard token == epoch, !captured else { throw FMError.locked }
+            guard token == epoch, !windowClosed, !captured else { throw FMError.locked }
             guard let data = try? await vault.openWorkspace(sealed), let snapshot = try? JSONDecoder().decode(VaultWorkspace.self, from: data) else { continue }
             opened.append(sealed); texts += snapshot.drafts ?? []
             // Normally there is one. Of several, the newest is shown and what was typed in the others is kept.
@@ -202,8 +202,8 @@ extension AppModel {
         privateAlbumSession = session
         folderOrder.beginPrivate(session: session)
         let look = try? await vault.look(session: session)
-        center.privateFolderTone = look?.folderTone.flatMap(FolderTone.init(rawValue:)); center.privateBackup = look?.backup
         try await verify()
+        center.privateFolderTone = look?.folderTone.flatMap(FolderTone.init(rawValue:)); center.privateBackup = look?.backup
         _ = try? await vault.purgeTrashOnOpen(olderThan: Date().addingTimeInterval(-Self.trashRetention), session: session)
         try await verify()
         // The passcode screen gives way once there is something to see; everything else follows.
@@ -230,7 +230,7 @@ extension AppModel {
             let snapshot = found.snapshot
             var folders: [ExplorerEntry] = []
             for id in snapshot.folders {
-                guard token == epoch, !captured else { throw FMError.locked }
+                guard token == epoch, !windowClosed, !captured else { throw FMError.locked }
                 let visible = await vault.isVisible(id)
                 let found = try? await vault.item(id)
                 guard visible, let item = found, item.folder, item.parent == folders.last?.vaultID else { break }
@@ -412,7 +412,9 @@ extension AppModel {
     func stepPublicAside() {
         guard publicPlace == nil, !inVault else { return }
         let document = opened.flatMap { $0.reader == nil ? $0 : nil }
-        publicPlace = PublicPlace(breadcrumbs: breadcrumbs, destination: destination, search: search, opened: document, preview: previewWorkspace, parked: parkedDocument)
+        publicPlace = PublicPlace(breadcrumbs: breadcrumbs, destination: destination, search: search,
+                                  searchEverywhere: searchEverywhere, searchTokens: searchTokens, behindBrowser: behindBrowser,
+                                  opened: document, preview: previewWorkspace, parked: parkedDocument)
         parkedDocument = nil
         if document != nil { opened = nil; previewWorkspace = PreviewWorkspace() }
         stage.stepAside()
@@ -431,10 +433,16 @@ extension AppModel {
             folders.append(folder)
         }
         breadcrumbs = folders; destination = place.destination; search = place.search; parkedDocument = place.parked
-        if let document = place.opened, let url = document.url, FileManager.default.fileExists(atPath: url.path) { presentPreview(document, state: place.preview) }
+        behindBrowser = place.behindBrowser; searchTokens = place.searchTokens; searchEverywhere = place.searchEverywhere
+        if let document = place.opened, let url = document.url,
+           FileManager.default.fileExists(atPath: url.path),
+           document.entry.publicIdentity.map({ PublicFileIdentity.read(url) == $0 }) ?? true {
+            presentPreview(document, state: place.preview)
+        }
         // Moved or deleted meanwhile, from inside the library.
         else if let document = place.opened { center.rescue(place.preview, of: document.entry, from: self) }
         stage.stepBack()
+        returnToDocument()
     }
 
     func panicLock() { center.panicLock() }

@@ -31,21 +31,22 @@ extension AppCenter {
         unsavedSaveID = ticket
         unsavedSave = Task {
             defer { if unsavedSaveID == ticket { unsavedSave = nil; unsavedSaveID = nil } }
-            // Start sealing before a pending lock closes this session. Never publish a partial
-            // snapshot if it fails. The older durable version is a better fallback than deletion.
-            let privateText: Data?
-            do { if let typed { privateText = try await vault.sealWorkspace(typed) } else { privateText = nil } }
-            catch {
-                // Remain a barrier for older writers even when this snapshot cannot seal;
-                // otherwise the next save may overtake one still publishing.
-                await previous?.value
-                return
-            }
+            // Seal before a pending lock closes this session. A seal failure must not
+            // prevent independent public drafts in the same background snapshot being saved.
+            let privateText: Data?, failedSeal: Bool
+            do { if let typed { privateText = try await vault.sealWorkspace(typed) } else { privateText = nil }; failedSeal = false }
+            catch { privateText = nil; failedSeal = true }
             await previous?.value
             await rescues?.value
             var value = UnsavedTexts(texts: pendingPublicTexts, sealed: sealedTexts)
             for text in texts where !value.texts.contains(text) { value.texts.append(text) }
             if let privateText { value.sealed.append(privateText) }
+            if failedSeal {
+                // Preserve the prior opaque private recovery records, not plaintext.
+                // Wait for the earlier writer above so its just-published records are included.
+                for old in lastSavedTexts.sealed where !value.sealed.contains(old) { value.sealed.append(old) }
+                shown?.showToast("Some unsaved changes could not be backed up. Keep the app open.", symbol: "exclamationmark.triangle")
+            }
             guard value != lastSavedTexts else { return }
             let snapshot = value
             do {

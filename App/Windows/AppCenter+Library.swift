@@ -166,6 +166,7 @@ extension AppCenter {
     }
 
     func inactive(_ window: AppModel) {
+        guard !window.windowClosed else { return }
         window.sequence.reset()
         if presence[window.windowID] != .background { presence.set(.inactive, for: window.windowID) }
         // Face ID itself makes the app inactive: covering then would flash between the passcode screen and the library.
@@ -176,6 +177,7 @@ extension AppCenter {
 
     /// May be called twice for one trip (the scene's phase and UIKit's notification).
     func background(_ window: AppModel) {
+        guard !window.windowClosed else { return }
         window.lifecycleID = UUID()
         window.sequence.reset()
         presence.set(.background, for: window.windowID)
@@ -219,9 +221,11 @@ extension AppCenter {
     }
     /// May be called twice as well: only the newest call uncovers, and what a return needs is remembered until one does.
     func active(_ window: AppModel) async {
+        guard !window.windowClosed else { return }
         let activation = UUID(); window.lifecycleID = activation
         // One closed in the app switcher while iPadOS had its scene put away tells nobody.
         if watching { closeGoneWindows() }
+        guard !window.windowClosed else { return }
         window.away = false
         presence.set(.active, for: window.windowID)
         BackgroundKeeper.shared.returned()

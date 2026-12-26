@@ -3,6 +3,7 @@ import FileManagerCore
 
 /// A document the browser button took from the screen: it is back when the owner returns to Files. Memory only.
 struct ParkedDocument {
+    let id = UUID()
     var entry: ExplorerEntry
     var preview: PreviewWorkspace
     let library: Bool
@@ -15,7 +16,7 @@ extension AppModel {
     /// The browser, from anywhere in the app. A full-screen film goes on as a floating picture, and an open
     /// document (with its unsaved draft) waits in Files.
     func openBrowser() {
-        guard !unlockPrompt else { return }
+        guard !windowClosed, !unlockPrompt else { return }
         stepPlayerAside()
         parkDocument()
         closePresented()
@@ -23,6 +24,7 @@ extension AppModel {
     }
     /// Files again, as they were left, with the document that was open.
     func leaveBrowser() {
+        guard !windowClosed else { return }
         closePresented()
         // For the next time. Emptied with everything else of the private library when it locks.
         if destination == .browser { for tab in activeBrowser.visibleTabs { activeBrowser.captureNow(tab) } }
@@ -46,33 +48,40 @@ extension AppModel {
         parkedDocument = ParkedDocument(entry: file.entry, preview: previewWorkspace, library: inVault)
         closePreview()
     }
-    private func returnToDocument() {
-        guard opened == nil, let parked = parkedDocument else { return }
-        parkedDocument = nil
-        guard parked.library == inVault else { return }
-        let origin = fileInteractionSession
+    /// The parked slot owns its unsaved text until the editor is actually restored.
+    /// A lock, close, rename or deletion can happen at any suspension point below.
+    func returnToDocument() {
+        guard !windowClosed, !unlockPrompt, !settingsShown, opened == nil, destination != .browser,
+              let parked = parkedDocument, parked.library == inVault else { return }
+        let origin = fileInteractionSession, request = navigationRequest, document = parked.id
         Task {
+            @MainActor func current() -> ParkedDocument? {
+                guard !windowClosed, origin == fileInteractionSession, request == navigationRequest,
+                      opened == nil, destination != .browser, !settingsShown, !unlockPrompt,
+                      let waiting = parkedDocument, waiting.id == document else { return nil }
+                return waiting
+            }
+            // It may have moved, locked or closed even before this task started.
+            guard let entry = current()?.entry else { return }
             do {
-                let file = try await open(parked.entry)
-                guard origin == fileInteractionSession, opened == nil, destination != .browser else {
+                let file = try await open(entry)
+                if let latest = current(), latest.entry == entry {
+                    parkedDocument = nil
+                    presentPreview(file, state: latest.preview)
+                } else {
                     if let reader = file.reader { await vault.release(reader) }
-                    if origin == fileInteractionSession { parkedDocument = parkedDocument ?? parked }
-                    return
+                    // A rename arrived while opening. Keep the current owner and use the new path.
+                    if let latest = current(), latest.entry != entry { returnToDocument() }
                 }
-                presentPreview(file, state: parked.preview)
             } catch {
-                // A draft must not vanish with the file it was written for.
-                guard origin == fileInteractionSession else { return }
-                do { try await rescueDraft(parked.preview, of: parked.entry, because: "is no longer where it was") }
-                catch { parkedDocument = parked; notice = "“" + parked.entry.name + "” could not be opened again: " + FileJob.message(error) }
+                guard let latest = current() else { return }
+                if latest.entry != entry { returnToDocument(); return }
+                // The original is gone or changed. Transfer custody before clearing the slot;
+                // AppCenter preserves failed rescues for retry, and lock waits for the transfer.
+                center.rescue(latest.preview, of: latest.entry, from: self)
+                parkedDocument = nil
+                if latest.preview.note == nil { notice = "“" + latest.entry.name + "” could not be opened again: " + FileJob.message(error) }
             }
         }
-    }
-    /// Keeps text that was typed and not saved as a file of its own beside the original.
-    func rescueDraft(_ draft: PreviewWorkspace, of entry: ExplorerEntry, because reason: String) async throws {
-        guard let note = draft.note else { return }
-        try await saveGeneratedData(Data(note.utf8), name: "Recovered " + entry.name, source: entry, session: privateAlbumSession)
-        notice = "“" + entry.name + "” " + reason + ". Your unsaved text was kept beside it as “Recovered " + entry.name + "”."
-        await refresh()
     }
 }

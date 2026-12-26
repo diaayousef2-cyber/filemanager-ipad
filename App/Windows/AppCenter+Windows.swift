@@ -28,10 +28,12 @@ extension AppCenter {
     // MARK: Asking for a window
 
     func openWindow(_ request: WindowRequest, from asker: AppModel) {
-        guard Self.severalWindows, awaited == nil, !asker.unlockPrompt, !asker.obscured else { return }
+        guard Self.severalWindows, awaited == nil, !asker.windowClosed, !asker.unlockPrompt, !asker.obscured else { return }
         let wanted = AwaitedWindow(request: request, asker: asker, session: asker.inVault ? asker.privateAlbumSession : nil)
         guard wanted.secret == asker.inVault else { return }
         awaited = wanted
+        // Capture pre-existing sessions before asking iPadOS for another one.
+        knownSessions.formUnion(UIApplication.shared.openSessions.map(\.persistentIdentifier))
         let options = UIWindowScene.ActivationRequestOptions()
         options.requestingScene = asker.scene
         // No activity goes with it: iPadOS would keep it.
@@ -64,7 +66,7 @@ extension AppCenter {
     /// The window's scene is known: the state it had before iPadOS took its scene away, or `window` for good.
     func seat(_ window: AppModel, in scene: UIWindowScene) -> AppModel {
         let name = scene.session.persistentIdentifier
-        if knownSessions.isEmpty { knownSessions = Set(UIApplication.shared.openSessions.map(\.persistentIdentifier)) }
+        if knownSessions.isEmpty, awaited == nil { knownSessions = Set(UIApplication.shared.openSessions.map(\.persistentIdentifier)) }
         if let known = seated[name], !known.windowClosed {
             guard known !== window else { return window }
             known.scene = scene
@@ -149,6 +151,7 @@ extension AppCenter {
             other.saveArrivals(privately: false)
         }
         window.windowClosed = true
+        if dragSource === window { activeExplorerDrag = nil; draggedEntries = []; dragSource = nil }
         presence.remove(window.windowID)
         if front === window { front = nil }
         let texts = window.unsavedFiles()

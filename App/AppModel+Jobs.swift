@@ -39,10 +39,10 @@ extension AppModel {
     func attempt(_ action: @escaping @MainActor () async throws -> Void) {
         let origin = fileInteractionSession
         Task {
-            guard origin == fileInteractionSession else { return }
+            guard !windowClosed, origin == fileInteractionSession else { return }
             do { try await action() }
             catch is CancellationError {}
-            catch { if origin == fileInteractionSession { notice = FileJob.message(error) } }
+            catch { if !windowClosed, origin == fileInteractionSession { notice = FileJob.message(error) } }
         }
     }
     /// A job without its own reporting (editor exports, saves).
@@ -53,10 +53,11 @@ extension AppModel {
     }
     /// One refresh for many jobs that end close together.
     func refreshSoon() {
+        guard !windowClosed else { return }
         refreshAfterJobs?.cancel()
         refreshAfterJobs = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, let self, !self.windowClosed else { return }
             await self.refresh()
         }
     }

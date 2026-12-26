@@ -28,6 +28,7 @@ extension AppModel {
     /// A file another app opened with File Manager. Files opened in place from the app's own
     /// Documents (the Files app's "On My iPad › File Manager") are shown where they are, not copied.
     func openIncoming(_ url: URL) {
+        guard !windowClosed else { return }
         let root = publicStore.root.standardizedFileURL.resolvingSymlinksInPath().path + "/"
         let path = url.standardizedFileURL.resolvingSymlinksInPath().path
         let privateRoot = vault.root.standardizedFileURL.resolvingSymlinksInPath().path
@@ -57,7 +58,7 @@ extension AppModel {
         destination = .files; breadcrumbs = publicBreadcrumbs(target); highlighted = isFolder ? nil : relative
         Task {
             @MainActor func current() -> Bool {
-                request == navigationRequest && origin == fileInteractionSession && !inVault && !unlockPrompt
+                !windowClosed && request == navigationRequest && origin == fileInteractionSession && !inVault && !unlockPrompt
                     && destination == .files && publicFolder == target
             }
             guard current() else { return }

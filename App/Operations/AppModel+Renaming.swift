@@ -8,9 +8,11 @@ extension AppModel {
         let session = privateAlbumSession, ids = identitiesForAction([entry])
         startJob("Renaming “" + entry.name + "”", symbol: "character.cursor.ibeam", weight: .light) { job in
             let ledger = UndoLedger(self, "Rename")
-            if let id = entry.vaultID {
-                try await self.vault.rename(id, name: value, session: session)
-                ledger.add(.vaultRenamed([.init(id: id, from: entry.name, to: value)]))
+            if entry.vaultID != nil {
+                guard let session else { throw FMError.locked }
+                let change = try Self.namedMove(entry, to: entry.parentID, named: value)
+                guard let result = try await self.vault.moveWithNames([change], session: session, exactNames: true).first else { throw FMError.invalidData }
+                ledger.add(.vaultRenamed([change.reversed(after: result)]))
                 self.reveal(entry.id, of: job)
             } else if let path = entry.publicPath {
                 guard let id = ids[path] else { throw FMError.conflict }
@@ -25,18 +27,18 @@ extension AppModel {
     /// Renames many items in one step: all of them or none.
     func batchRename(_ changes: [(entry: ExplorerEntry, name: String)]) {
         let real = changes.filter { $0.entry.name != $0.name && !$0.entry.inTrash && !$0.entry.anchor }
-        guard !real.isEmpty else { return }
+        guard let first = real.first else { return }
+        guard real.allSatisfy({ ($0.entry.vaultID != nil) == (first.entry.vaultID != nil) }) else {
+            notice = "Choose items from one library to rename together."; return
+        }
         let session = privateAlbumSession, ids = identitiesForAction(real.map(\.entry))
         startJob("Renaming " + Format.count(real.count, "item"), symbol: "character.cursor.ibeam", weight: .light) { job in
             let ledger = UndoLedger(self, "Rename")
             if real.contains(where: { $0.entry.vaultID != nil }) {
-                var map: [UUID: String] = [:], names: [ReversibleChange.VaultName] = []
-                for change in real {
-                    guard let id = change.entry.vaultID else { continue }
-                    map[id] = change.name; names.append(.init(id: id, from: change.entry.name, to: change.name))
-                }
-                try await self.vault.rename(map, session: session)
-                ledger.add(.vaultRenamed(names))
+                guard let session else { throw FMError.locked }
+                let changes = try real.map { try Self.namedMove($0.entry, to: $0.entry.parentID, named: $0.name) }
+                let made = try await self.vault.moveWithNames(changes, session: session, exactNames: true)
+                ledger.add(.vaultRenamed(Swift.zip(changes, made).map { $0.0.reversed(after: $0.1) }))
             } else {
                 let wanted = real.compactMap { change in change.entry.publicPath.map { (path: $0, name: change.name) } }
                 guard wanted.allSatisfy({ ids[$0.path] != nil }) else { throw FMError.conflict }

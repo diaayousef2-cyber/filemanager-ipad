@@ -123,22 +123,28 @@ extension AppModel {
     }
     /// Resume and Cancel for a paused job that is not running yet.
     private func installCrossingControls(_ job: FileJob, movesOut: Bool) {
-        job.resumeAction = { [weak self, weak job] in
-            guard let self, let job, let id = job.crossingID else { return }
-            self.operations.remove(job)
+        // The shared Operations list outlives this model; an open window of the
+        // *same* vault session owns the answer when the original window has closed.
+        let session = privateAlbumSession, center = center
+        job.resumeAction = { [weak center, weak job] in
+            guard let center, let session, let job, job.state == .paused, let id = job.crossingID,
+                  center.operations.jobs.contains(where: { $0 === job }),
+                  let owner = center.openWindows.first(where: { $0.inVault && $0.privateAlbumSession == session }) else { return }
+            center.operations.remove(job)
             let next = FileJob(title: job.title, symbol: job.symbol, privateLibrary: true, weight: .heavy)
             next.crossingID = id
             next.restore(CrossingProgress(bytesDone: job.bytesDone, bytesTotal: job.bytesTotal, itemsDone: job.completed, itemsTotal: job.total))
-            self.runCrossingJob(next, movesOut: movesOut)
+            owner.runCrossingJob(next, movesOut: movesOut)
         }
-        job.discardAction = { [weak self, weak job] in
-            guard let self, let job else { return }
-            guard let id = job.crossingID else { self.operations.remove(job); return }
-            self.attempt {
-                try await self.vault.cancelCrossing(id, publicRoot: self.publicStore.root)
-                self.operations.remove(job)
-                self.showToast("Transfer cancelled. Items that already arrived stay.", symbol: "xmark.circle")
-                self.refreshSoon()
+        job.discardAction = { [weak center, weak job] in
+            guard let center, let session, let job, center.operations.jobs.contains(where: { $0 === job }),
+                  let owner = center.openWindows.first(where: { $0.inVault && $0.privateAlbumSession == session }) else { return }
+            guard let id = job.crossingID else { center.operations.remove(job); return }
+            owner.attempt {
+                try await owner.vault.cancelCrossing(id, publicRoot: owner.publicStore.root)
+                center.operations.remove(job)
+                if owner.privateAlbumSession == session { owner.showToast("Transfer cancelled. Items that already arrived stay.", symbol: "xmark.circle") }
+                owner.refreshSoon()
             }
         }
     }

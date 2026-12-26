@@ -88,9 +88,13 @@ extension AppModel {
                 ledger.added(receipt)
             }
             ledger.record()
-            guard token == self.epoch, privateMode == self.inVault else { return }
+            guard !self.windowClosed, token == self.epoch, privateMode == self.inVault else { return }
+            let file = try await self.open(entry)
+            guard !self.windowClosed, token == self.epoch, privateMode == self.inVault else {
+                if let reader = file.reader { await self.vault.release(reader) }; return
+            }
             self.highlighted = entry.id
-            self.presentPreview(try await self.open(entry))
+            self.presentPreview(file)
         }
     }
 

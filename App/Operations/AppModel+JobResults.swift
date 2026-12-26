@@ -42,9 +42,9 @@ extension AppModel {
         }
         return result
     }
-    static func namedMove(_ entry: ExplorerEntry, to parent: UUID?) throws -> VaultNamedMove {
+    static func namedMove(_ entry: ExplorerEntry, to parent: UUID?, named name: String? = nil) throws -> VaultNamedMove {
         guard let id = entry.vaultID, let storage = entry.storage ?? (entry.folder ? id : nil) else { throw FMError.conflict }
-        return VaultNamedMove(id: id, expected: .init(parent: entry.parentID, name: entry.name, storageID: storage), parent: parent, name: entry.name)
+        return VaultNamedMove(id: id, expected: .init(parent: entry.parentID, name: entry.name, storageID: storage), parent: parent, name: name ?? entry.name)
     }
 
     /// Runs a change on 64 items at a time, each time all or none; when that fails, one by one, so that one

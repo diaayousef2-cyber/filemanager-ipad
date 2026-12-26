@@ -115,16 +115,22 @@ struct OperationCenterView: View {
 private struct JobRow: View {
     @ObservedObject var job: FileJob
     @State private var expanded = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s) {
-            HStack(spacing: Design.Space.m) {
-                SymbolTile(symbol: icon, tint: tint, scale: 1.2).shimmer(job.state == .running, radius: 11).motion(value: icon)
-                VStack(alignment: .leading, spacing: Design.Space.xxs) {
-                    Text(job.title).font(Design.Typography.row.weight(.semibold)).lineLimit(2)
-                    Text(status).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(2)
+            // A narrow split window or larger accessibility text should never
+            // push Cancel/Resume outside the row or squeeze its title into a strip.
+            if typeSize.isAccessibilitySize {
+                stackedHeading
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Design.Space.m) {
+                        heading
+                        Spacer(minLength: Design.Space.s)
+                        HStack(spacing: Design.Space.s) { buttons }.fixedSize(horizontal: true, vertical: false)
+                    }
+                    stackedHeading
                 }
-                Spacer(minLength: Design.Space.s)
-                buttons
             }
             if job.state == .running { Route(symbol: job.symbol, tint: tint).transition(.opacity) }
             if job.active || job.state == .paused, let fraction = job.fraction { ProgressLine(value: fraction, tone: job.state == .paused ? .paused : .running) }
@@ -132,6 +138,28 @@ private struct JobRow: View {
             if !job.failures.isEmpty { failures }
         }
         .padding(.vertical, Design.Space.xs)
+    }
+    private var heading: some View {
+        HStack(spacing: Design.Space.m) {
+            SymbolTile(symbol: icon, tint: tint, scale: 1.2).shimmer(job.state == .running, radius: 11).motion(value: icon)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Design.Space.xxs) {
+                Text(job.title).font(Design.Typography.row.weight(.semibold)).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                Text(status).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+            }
+            .accessibilityElement(children: .combine)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+    private var stackedHeading: some View {
+        VStack(alignment: .leading, spacing: Design.Space.s) {
+            heading
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Design.Space.s) { buttons }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .trailing, spacing: Design.Space.s) { buttons }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
     }
     /// Files on their way.
     private struct Route: View {

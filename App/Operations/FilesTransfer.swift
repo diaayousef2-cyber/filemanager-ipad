@@ -14,7 +14,7 @@ import FileManagerCore
     /// `picked` runs with the chosen URLs, or with none when the picker is cancelled.
     func present(_ picker: UIDocumentPickerViewController, for owner: AppModel, picked: @escaping ([URL]) -> Void) {
         dismiss()
-        guard let presenter = Self.topController(in: owner.scene) else { picked([]); return }
+        guard !owner.windowClosed, !owner.obscured, !owner.unlockPrompt, let presenter = Self.topController(in: owner.scene) else { picked([]); return }
         picker.delegate = self
         picker.modalPresentationStyle = .formSheet
         current = picker; finish = picked
@@ -40,8 +40,8 @@ import FileManagerCore
     /// LiveContainer) may be used when SwiftUI hasn't supplied this window's scene yet.
     static func topController(in scene: UIWindowScene? = nil) -> UIViewController? {
         let foreground = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.filter { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive }
-        guard let host = scene ?? (foreground.count == 1 ? foreground.first : nil) else { return nil }
-        let windows = host.windows
+        guard let host = scene ?? (foreground.count == 1 ? foreground.first : nil), foreground.contains(where: { $0 === host }) else { return nil }
+        let windows = host.windows.filter { !$0.isHidden && $0.rootViewController != nil }
         // The privacy cover lives in its own window above the app; never present onto it.
         guard let window = windows.first(where: { $0.isKeyWindow && $0.windowLevel == .normal }) ?? windows.first(where: { $0.windowLevel == .normal }) else { return nil }
         var top = window.rootViewController
@@ -86,7 +86,7 @@ extension AppModel {
         let origin = fileInteractionSession, session = privateAlbumSession, request = UUID()
         exportPresentation = request
         run("Preparing export") {
-            guard self.fileInteractionSession == origin, self.exportPresentation == request else { throw CancellationError() }
+            guard !self.windowClosed, self.fileInteractionSession == origin, self.exportPresentation == request else { throw CancellationError() }
             var scratch: URL?, handedToPicker = false
             defer { if !handedToPicker, let scratch { try? FileManager.default.removeItem(at: scratch) } }
             var urls: [URL] = []
@@ -97,7 +97,7 @@ extension AppModel {
                 scratch = directory
                 urls = try await self.materializeVault(items.filter { $0.vaultID != nil }, into: directory, session: session)
             }
-            guard origin == self.fileInteractionSession, self.exportPresentation == request else { throw CancellationError() }
+            guard !self.windowClosed, origin == self.fileInteractionSession, self.exportPresentation == request else { throw CancellationError() }
             urls += try items.filter { $0.vaultID == nil }.map(self.publicExportURL)
             try Task.checkCancellation()
             guard !urls.isEmpty else { throw FMError.invalidPath }

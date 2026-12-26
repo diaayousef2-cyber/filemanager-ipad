@@ -27,23 +27,23 @@ extension AppModel {
     }
     /// Opens a file and hands it to `show`, unless something else was opened or the library changed meanwhile.
     func openInPlace(_ entry: ExplorerEntry, show: @escaping @MainActor (OpenFile) -> Void) {
-        guard ofOpenLibrary(entry), !entry.folder else { return }
+        guard !windowClosed, ofOpenLibrary(entry), !entry.folder else { return }
         // Keep the current editor and its text intact until the replacement actually opens.
         // A stale location, failed read or superseded request hasn't closed anything.
         let origin = fileInteractionSession, request = UUID(); navigationRequest = request
         attempt {
             let file = try await (entry.albumBound ? self.openOriginal(entry) : self.open(entry))
-            guard origin == self.fileInteractionSession, request == self.navigationRequest else { if let reader = file.reader { await self.vault.release(reader) }; return }
+            guard !self.windowClosed, origin == self.fileInteractionSession, request == self.navigationRequest else { if let reader = file.reader { await self.vault.release(reader) }; return }
             show(file)
         }
     }
     /// Opens a video, photo, GIF or audio file straight into a floating picture.
     func openPicture(_ entry: ExplorerEntry) {
-        guard MediaStage.supported(entry), !entry.inTrash, ofOpenLibrary(entry) else { return }
+        guard !windowClosed, MediaStage.supported(entry), !entry.inTrash, ofOpenLibrary(entry) else { return }
         let queue = visible.filter { $0.kind == entry.kind }, origin = fileInteractionSession
         attempt {
             let file = try await self.open(entry)
-            guard origin == self.fileInteractionSession else { if let reader = file.reader { await self.vault.release(reader) }; return }
+            guard !self.windowClosed, origin == self.fileInteractionSession else { if let reader = file.reader { await self.vault.release(reader) }; return }
             self.stage.open(file, queue: queue, asPicture: true)
         }
     }
@@ -52,14 +52,14 @@ extension AppModel {
     /// on `side` at `position`. Spreading two fingers on a file, or dropping one at an edge of the
     /// app or on a docked picture.
     func openLoopingPicture(_ entry: ExplorerEntry, dock side: StageDockSide? = nil, position: Int? = nil, id: UUID? = nil) {
-        guard MediaStage.supported(entry), !entry.inTrash, ofOpenLibrary(entry) else {
+        guard !windowClosed, MediaStage.supported(entry), !entry.inTrash, ofOpenLibrary(entry) else {
             if let id { stage.endSpread(id, close: true) }
             return
         }
         let origin = fileInteractionSession
         attempt {
             let file = try await self.open(entry)
-            guard origin == self.fileInteractionSession else { if let reader = file.reader { await self.vault.release(reader) }; return }
+            guard !self.windowClosed, origin == self.fileInteractionSession else { if let reader = file.reader { await self.vault.release(reader) }; return }
             var state = PreviewWorkspace.fresh; state.repeatMode = .one
             self.stage.open(file, queue: [entry], playlist: entry.presentationAlbumID, state: state, asPicture: true, dock: side, position: position, id: id)
         }
@@ -397,6 +397,10 @@ extension AppModel {
     }
     /// Shows a document (PDF, text, web page, archive, Office file) over the app, under the pictures.
     func presentPreview(_ file: OpenFile, state: PreviewWorkspace = PreviewWorkspace()) {
+        guard !windowClosed else {
+            if let reader = file.reader { reader.revoke(); Task { await vault.release(reader) } }
+            return
+        }
         if let old = opened, old.id != file.id {
             if let reader = old.reader { reader.revoke(); Task { await vault.release(reader) } }
             // Another document took its place, perhaps sent by another app: what was typed is not lost.

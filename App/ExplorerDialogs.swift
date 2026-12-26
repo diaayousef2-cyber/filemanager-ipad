@@ -8,16 +8,17 @@ struct ExplorerDialogs: ViewModifier {
     @State private var destinationAction: (@MainActor () -> Void)?
     func body(content: Content) -> some View {
         @Bindable var model = model
-        content
+        let scope = ExplorerPresentationScope.current(model)
+        return content
             .alert(Text(model.prompt?.title ?? ""), isPresented: .present($model.prompt), presenting: model.prompt) { prompt in
                 TextField(prompt.placeholder, text: $model.promptText).autocorrectionDisabled()
                 Button("Cancel", role: .cancel) {}
-                Button(prompt.confirmTitle) { model.submitPrompt(prompt) }
+                Button(prompt.confirmTitle) { if scope.permitsInteraction(in: model) { model.submitPrompt(prompt) } }
             } message: { prompt in
                 Text(prompt.message)
             }
             .alert(Text(model.confirmation?.title ?? ""), isPresented: .present($model.confirmation), presenting: model.confirmation) { confirmation in
-                ConfirmationButtons(model: model, confirmation: confirmation)
+                ConfirmationButtons(model: model, confirmation: confirmation, scope: scope)
                 Button("Cancel", role: .cancel) {}
             } message: { confirmation in
                 Text(confirmation.message)
@@ -31,7 +32,10 @@ struct ExplorerDialogs: ViewModifier {
                 case .info(let items): ItemInfoView(items: items)
                 case .share(let urls, _): ShareView(items: urls) { model.finishShare(presentation: sheet.id) }
                 case .folderCoverFrom(let source): FolderCoverDestination(source: source)
-                case .destination(let request): DestinationPicker(request: request, model: model) { destinationAction = $0 }
+                case .destination(let request):
+                    DestinationPicker(request: request, model: model) { action in
+                        destinationAction = { if scope.permitsInteraction(in: model) { action() } }
+                    }
                 case .batchRename(let items): BatchRenameSheet(items: items)
                 case .folderColor(let folders): FolderColorPanel(folders: folders)
                 case .clipStudio(let items): ClipEditorView(model: model, clips: items).environmentObject(model)
@@ -47,12 +51,13 @@ private struct TextQuestionAlert: ViewModifier {
     @State private var text = ""
     func body(content: Content) -> some View {
         @Bindable var model = model
-        content
+        let scope = ExplorerPresentationScope.current(model)
+        return content
             .onChange(of: model.textQuestion?.id) { _, _ in if let question = model.textQuestion { text = question.initial } }
             .alert(Text(model.textQuestion?.title ?? ""), isPresented: .present($model.textQuestion), presenting: model.textQuestion) { question in
                 TextField(question.placeholder, text: $text).autocorrectionDisabled()
                 Button("Cancel", role: .cancel) {}
-                Button(question.action) { question.run(text) }
+                Button(question.action) { if scope.permitsInteraction(in: model) { question.run(text) } }
             } message: { question in
                 Text(question.message)
             }
@@ -71,15 +76,16 @@ extension AppModel {
 private struct ConfirmationButtons: View {
     let model: AppModel
     let confirmation: ExplorerConfirmation
+    let scope: ExplorerPresentationScope
     var body: some View {
         switch confirmation {
-        case .trash(let items): Button("Move to Recently Deleted", role: .destructive) { model.moveToTrash(items) }
-        case .deletePermanently(let items): Button("Delete Permanently", role: .destructive) { model.deletePermanently(items) }
-        case .emptyTrash: Button("Empty Recently Deleted", role: .destructive) { model.emptyTrash() }
-        case .exportDecrypted(let items): Button("Export Decrypted Copy") { model.exportDecrypted(items) }
-        case .shareDecrypted(let items, let strip): Button("Share Decrypted Copy") { model.prepareShare(items, stripMetadata: strip) }
-        case .saveToPhotos(let items): Button("Save to Photos") { model.saveToPhotos(items, confirmed: true) }
-        case .exportToFiles(let items): Button("Export") { model.exportToFiles(items, confirmed: true) }
+        case .trash(let items): Button("Move to Recently Deleted", role: .destructive) { if scope.permitsInteraction(in: model) { model.moveToTrash(items) } }
+        case .deletePermanently(let items): Button("Delete Permanently", role: .destructive) { if scope.permitsInteraction(in: model) { model.deletePermanently(items) } }
+        case .emptyTrash: Button("Empty Recently Deleted", role: .destructive) { if scope.permitsInteraction(in: model) { model.emptyTrash() } }
+        case .exportDecrypted(let items): Button("Export Decrypted Copy") { if scope.permitsInteraction(in: model) { model.exportDecrypted(items) } }
+        case .shareDecrypted(let items, let strip): Button("Share Decrypted Copy") { if scope.permitsInteraction(in: model) { model.prepareShare(items, stripMetadata: strip) } }
+        case .saveToPhotos(let items): Button("Save to Photos") { if scope.permitsInteraction(in: model) { model.saveToPhotos(items, confirmed: true) } }
+        case .exportToFiles(let items): Button("Export") { if scope.permitsInteraction(in: model) { model.exportToFiles(items, confirmed: true) } }
         }
     }
 }

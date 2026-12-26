@@ -56,6 +56,9 @@ struct PublicPlace {
     var breadcrumbs: [ExplorerEntry]
     var destination: Destination
     var search: String
+    var searchEverywhere: Bool
+    var searchTokens: [SearchToken]
+    var behindBrowser: Destination?
     var opened: OpenFile?
     var preview: PreviewWorkspace
     /// A document waiting behind the browser.
