@@ -69,15 +69,20 @@ extension VaultStore {
         }
         return items.map(capture)
     }
-    func validateUndo(_ receipts: [VaultUndoReceipt], state: Session, deleted: Bool) throws {
-        var ids = Set<UUID>(), folders: [VaultUndoReceipt] = []
+    private func unchangedUndo(_ receipts: [VaultUndoReceipt], state: Session, deleted: Bool) throws -> [VaultUndoReceipt] {
+        var seen = Set<UUID>(), blocked = Set<UUID>(), folders: [VaultUndoReceipt] = []
         for r in receipts {
             guard r.session == state.albumSession else { throw FMError.locked }
-            guard ids.insert(r.id).inserted, (r.item.trashed != nil) == deleted,
-                  state.inventory[r.id] == r.item, deleted || state.inventory.isVisible(r.id) else { throw FMError.conflict }
+            guard seen.insert(r.id).inserted, (r.item.trashed != nil) == deleted,
+                  state.inventory[r.id] == r.item, deleted || state.inventory.isVisible(r.id) else { blocked.insert(r.id); continue }
             if r.item.folder { folders.append(r) }
         }
-        guard folders.isEmpty || undoPublications(folders.map(\.item), state: state) == folders else { throw FMError.conflict }
+        let actual = undoPublications(folders.map(\.item), state: state)
+        for (expected, current) in zip(folders, actual) where expected != current { blocked.insert(expected.id) }
+        return blocked.isEmpty ? receipts : receipts.filter { !blocked.contains($0.id) }
+    }
+    func validateUndo(_ receipts: [VaultUndoReceipt], state: Session, deleted: Bool) throws {
+        guard try unchangedUndo(receipts, state: state, deleted: deleted).count == receipts.count else { throw FMError.conflict }
     }
     /// Most inverses change only the root record. Only folders containing another explicitly
     /// reversed root need their subtree summary recomputed after the journal transaction.
@@ -101,18 +106,26 @@ extension VaultStore {
     /// In particular, a stale Undo must never hide a newcomer inside a folder, nor send
     /// an edited file at the same UUID to Recently Deleted.
     public func undoAdded(_ receipts: [VaultUndoReceipt], session token: UUID) throws -> [VaultUndoReceipt] {
-        let state = try current(session: token)
-        try validateUndo(receipts, state: state, deleted: false)
-        // Ordinary Delete collapses nested selection. Undo of a Restore must instead return
-        // separately restored parent and child to their *own* entries in Recently Deleted.
-        let changed = try trashItems(receipts.map(\.id), explicitRoots: true, session: token)
-        return undoInverses(changed, old: receipts, state: state)
+        try reverseUndo(receipts, deleted: false, skippingStale: false, session: token)
     }
     public func undoTrashed(_ receipts: [VaultUndoReceipt], session token: UUID) throws -> [VaultUndoReceipt] {
+        try reverseUndo(receipts, deleted: true, skippingStale: false, session: token)
+    }
+    /// The user explicitly retried a refused step. Check all roots before changing any. Do not
+    /// reverse a valid ancestor individually and accidentally hide an independently selected child.
+    public func undoUnchanged(_ receipts: [VaultUndoReceipt], deleted: Bool, session token: UUID) throws -> [VaultUndoReceipt] {
+        try reverseUndo(receipts, deleted: deleted, skippingStale: true, session: token)
+    }
+    private func reverseUndo(_ receipts: [VaultUndoReceipt], deleted: Bool, skippingStale: Bool, session token: UUID) throws -> [VaultUndoReceipt] {
         let state = try current(session: token)
-        try validateUndo(receipts, state: state, deleted: true)
-        let changed = try restoreFromTrash(receipts.map(\.id), session: token)
-        return undoInverses(changed, old: receipts, state: state)
+        let usable = try unchangedUndo(receipts, state: state, deleted: deleted)
+        guard skippingStale || usable.count == receipts.count else { throw FMError.conflict }
+        guard !usable.isEmpty else { return [] }
+        let ids = usable.map(\.id)
+        // Ordinary Delete collapses nested selection. Undo of a Restore instead returns
+        // separately restored parent and child to their own entries in Recently Deleted.
+        let changed = deleted ? try restoreFromTrash(ids, session: token) : try trashItems(ids, explicitRoots: true, session: token)
+        return undoInverses(changed, old: usable, state: state)
     }
     /// Used when replaying a queued publication/replace of a folder built over several commits.
     /// The caller's measured contents must still be exactly what THIS job produced.
