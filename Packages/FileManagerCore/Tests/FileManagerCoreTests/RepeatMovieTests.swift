@@ -164,6 +164,33 @@ final class RepeatMovieTests: XCTestCase {
         XCTAssertThrowsError(try RepeatMovie.make(Data([0x1A, 0x45, 0xDF, 0xA3, 0x80]), expectedDuration: 1))
     }
 
+    /// Keep the exact same 51 compressed HEVC pictures, presented twice as
+    /// fast, with the original AAC track and 1.7 s container unchanged.
+    /// This makes a genuine audio-only tail, not an authored video hold.
+    func testMutedPictureLoopDoesNotExtendToTheAudioOnlyTail() throws {
+        var source = try fixture("hevc-17")
+        let video = ["moov", "trak"], mdhd = try box(video + ["mdia", "mdhd"], in: source).lowerBound
+        let tkhd = try box(video + ["tkhd"], in: source).lowerBound
+        let elst = try box(video + ["edts", "elst"], in: source).lowerBound
+        XCTAssertEqual(try field(source, mdhd, 1), 0)
+        XCTAssertEqual(try field(source, tkhd, 1), 0)
+        XCTAssertEqual(try field(source, elst, 1), 0)
+        func put(_ value: UInt64, at offset: Int) {
+            withUnsafeBytes(of: UInt32(value).bigEndian) { source.replaceSubrange(offset..<(offset + 4), with: $0) }
+        }
+        put(try field(source, mdhd + 12) * 2, at: mdhd + 12)
+        put(try field(source, tkhd + 20) / 2, at: tkhd + 20)
+        put(try field(source, elst + 8) / 2, at: elst + 8)
+        let silent = try RepeatMovie.build(source, expectedDuration: 1.7, maximumRepeats: 8, omitAudio: true)
+        XCTAssertTrue(silent.omitsAudio)
+        XCTAssertEqual(silent.duration, 0.85, accuracy: 0.001)
+        XCTAssertEqual(silent.sourceDuration, 1.7, accuracy: 0.001)
+        let expectedPCM = try XCTUnwrap(RepeatMovie.PCM(bytes: Data(repeating: 0x42, count: 81_600 * 2), rate: 48_000, channels: 1))
+        let audible = try RepeatMovie.build(source, expectedDuration: 1.7, maximumRepeats: 8, replacingAudio: expectedPCM)
+        XCTAssertEqual(audible.duration, 1.7, accuracy: 0.001)
+        XCTAssertFalse(audible.omitsAudio)
+    }
+
     /// Every picture one step earlier than decoded: the first one is shown just before zero.
     func testAFirstPictureBeforeZeroIsRepeated() throws {
         var source = try fixture("2s")
