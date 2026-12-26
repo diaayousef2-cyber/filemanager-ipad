@@ -1,0 +1,14 @@
+Sat Dec 26 07:35:43 UTC 2026
+ui1: 14-walk FileManagerUITests/BrowserChromeUITests
+ 7:35  up  5:56, 1 user, load averages: 176.60 178.42 156.74
+System-wide memory free percentage: 43%
+107.3 877184 FileManager
+ 18.3  13360 (diskutil)
+ 17.9  16896 diagnosticd
+ 14.0  10448 storagekitd
+ 11.2   3232 diagnosticd
+  9.5 304128 FileManagerUITests-Runner
+  1.9 102416 donotdisturbd
+  0.0  94384 SiriAUSP
+  0.0  94208 MauiAUSP
+  0.0  93424 MacinTalkAUSP
