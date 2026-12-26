@@ -182,6 +182,24 @@ import FileManagerCore
         for _ in 0..<3 { await model.refresh(); try await model.settled(); XCTAssertEqual(model.visible.map(\.name), first, "rows do not jump at every refresh") }
     }
 
+    func testCompactAlbumSwipesNeverOfferToDeleteTheUnderlyingFile() async throws {
+        let saved = try await save(["note.txt"]), original = try XCTUnwrap(saved.first)
+        model.openStandardFolder("Projects"); try await model.settled()
+        XCTAssertTrue(ItemActions.rowSwipeActions(for: original, model: model).contains { $0.id == "delete" })
+        model.createAlbum("Manual", parent: nil, adding: [original]); _ = try await open("Manual")
+        let item = try XCTUnwrap(model.visible.first { $0.name == "note.txt" })
+        let manual = ItemActions.rowSwipeActions(for: item, model: model)
+        XCTAssertTrue(manual.contains { $0.id == "remove" }); XCTAssertFalse(manual.contains { $0.id == "delete" })
+        var rules = SmartRules(); rules.nameContains = "note.txt"
+        model.createAlbum("By rule", parent: nil, rules: rules); _ = try await open("By rule")
+        let match = try XCTUnwrap(model.visible.first { $0.name == "note.txt" })
+        // Deleting the original is still available by its explicit name in its own submenu.
+        XCTAssertTrue(ItemActions.groups(for: [match], model: model).contains { $0.id == "original" && $0.actions.contains { $0.id == "delete" } })
+        XCTAssertFalse(ItemActions.rowSwipeActions(for: match, model: model).contains { ["remove", "delete", "deletePermanently"].contains($0.id) })
+        XCTAssertEqual(try Data(contentsOf: model.publicStore.fileURL("Projects/note.txt")), Data("note.txt".utf8))
+        await model.playlistSave?.value
+    }
+
     func testAMovedOriginalOpensAndIsShown() async throws {
         let photo = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).pngData { $0.fill(CGRect(x: 0, y: 0, width: 20, height: 20)) }
         _ = try await model.publicStore.save(photo, named: "a.png", in: "Projects")

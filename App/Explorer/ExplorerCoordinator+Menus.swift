@@ -88,7 +88,7 @@ extension ExplorerCoordinator {
         let item = ContextItem(entry, scope: .current(model), place: state.context)
         guard current(item) else { return nil }
         // The same actions as in the menu, found by their names.
-        let all = ItemActions.groups(for: [entry], model: model).flatMap(\.actions)
+        let all = ItemActions.rowSwipeActions(for: entry, model: model)
         func swipe(_ id: String, _ title: String, _ color: UIColor) -> UIContextualAction? {
             guard let action = all.first(where: { $0.id == id }) else { return nil }
             // Tinted rather than destructive: the row stays until the listing refreshes.

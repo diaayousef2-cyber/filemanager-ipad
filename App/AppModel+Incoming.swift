@@ -74,10 +74,12 @@ extension AppModel {
             guard entry != nil || identity != nil else { notice = "This file is no longer available."; return }
             let source = entry ?? fallback
             do {
+                let queue = try await ExplorerMediaQueue.make(visible, kind: source.kind)
+                guard current() else { return }
                 let file = try await open(source)
                 guard current() else { return }
-                present(file, queue: source.kind.media ? visible.filter { $0.kind == source.kind } : [])
-            } catch { if current() { notice = FileJob.message(error) } }
+                present(file, queue: queue)
+            } catch is CancellationError {} catch { if current() { notice = FileJob.message(error) } }
         }
     }
 }

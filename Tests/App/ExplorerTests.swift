@@ -29,6 +29,27 @@ import FileManagerCore
         return ExplorerEntry(id: name, name: name, kind: resolved, size: size, modified: modified, publicPath: name)
     }
 
+    func testLargeMediaQueuePreservesFolderAndAlbumOrderAndCancellation() async throws {
+        let first = entry("z.mov"), last = entry("a.mp4"), audio = entry("song.mp3")
+        var still = entry("middle.png"); still.albumTitle = "Album-only title"
+        var rows = Array(repeating: entry("ordinary.txt"), count: 100_000)
+        rows[0] = first; rows[47_390] = still; rows[47_391] = audio; rows[rows.count - 1] = last
+        let folder = try await ExplorerMediaQueue.make(rows, kind: .video)
+        let album = try await ExplorerMediaQueue.make(rows, kind: .video, mixed: true)
+        let document = try await ExplorerMediaQueue.make(rows, kind: .text)
+        let homogeneous = try await ExplorerMediaQueue.make([first, last], kind: .video)
+        XCTAssertEqual(folder, [first, last])
+        XCTAssertEqual(album, [first, still, audio, last])
+        XCTAssertEqual(album.dropFirst().first?.displayedName, "Album-only title")
+        XCTAssertTrue(document.isEmpty); XCTAssertEqual(homogeneous, [first, last])
+        let cancelled = Task { [rows] in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await ExplorerMediaQueue.make(rows, kind: .video, mixed: true)
+        }
+        do { _ = try await cancelled.value; XCTFail("A cancelled open must not publish a queue") }
+        catch is CancellationError {}
+    }
+
     func testSystemClipboardIsReadOnlyByIntentionalPasteIntoAnAvailableExplorer() async throws {
         let model = AppModel.testing(root)
         var reads = 0

@@ -27,6 +27,13 @@ struct ItemActionGroup: Identifiable {
     /// Everything that can be done with these rows in the open place, in menu order.
     static func groups(for targets: [ExplorerEntry], model: AppModel) -> [ItemActionGroup] { groups(for: targets, count: targets.count, model: model) }
 
+    /// A short swipe acts on the row in its current place. Never flatten its
+    /// separately labeled Original submenu into a generic Delete/Rename button:
+    /// a rule-based album cannot remove a reference, but its original can be trashed.
+    static func rowSwipeActions(for entry: ExplorerEntry, model: AppModel) -> [ItemAction] {
+        groups(for: [entry], model: model).filter { $0.id != "original" }.flatMap(\.actions)
+    }
+
     /// More chosen rows than this are judged by a sample.
     static let manyRows = 2_000
     /// The actions on the whole selection. A long one is judged by a sample while its menu is built, so that opening

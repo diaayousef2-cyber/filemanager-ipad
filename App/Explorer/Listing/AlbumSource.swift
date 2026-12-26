@@ -214,8 +214,7 @@ struct AlbumSource: ListingSource {
         if entry.albumID != nil { model.openAlbum(entry); return }
         if entry.folder { model.openOriginalFolder(entry); return }
         guard let album else { return }
-        let queue = entry.kind.media ? model.visible.filter { $0.kind.media } : []
-        model.openInPlace(entry) { [model] file in
+        model.openInPlace(entry, mixedMedia: true) { [model] file, queue in
             if MediaStage.supported(file.entry) { model.stage.open(file, queue: queue, playlist: album.id, state: AppModel.playback(of: album)) } else { model.presentPreview(file) }
         }
     }

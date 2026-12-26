@@ -22,26 +22,30 @@ extension AppModel {
             openFolder(entry); return
         }
         // Next and previous move through the same kind of media in the current listing.
-        let queue = entry.kind.media ? visible.filter { $0.kind == entry.kind } : []
-        openInPlace(entry) { [weak self] in self?.present($0, queue: queue) }
+        openInPlace(entry) { [weak self] file, queue in self?.present(file, queue: queue) }
     }
     /// Opens a file and hands it to `show`, unless something else was opened or the library changed meanwhile.
-    func openInPlace(_ entry: ExplorerEntry, show: @escaping @MainActor (OpenFile) -> Void) {
+    func openInPlace(_ entry: ExplorerEntry, mixedMedia: Bool = false, show: @escaping @MainActor (OpenFile, [ExplorerEntry]) -> Void) {
         guard !windowClosed, ofOpenLibrary(entry), !entry.folder else { return }
         // Keep the current editor and its text intact until the replacement actually opens.
         // A stale location, failed read or superseded request hasn't closed anything.
-        let origin = fileInteractionSession, request = UUID(); navigationRequest = request
+        let siblings = visible, origin = fileInteractionSession, request = UUID(); navigationRequest = request
         attempt {
+            guard request == self.navigationRequest else { return }
+            let queue = try await ExplorerMediaQueue.make(siblings, kind: entry.kind, mixed: mixedMedia)
+            guard !self.windowClosed, origin == self.fileInteractionSession, request == self.navigationRequest else { return }
             let file = try await (entry.albumBound ? self.openOriginal(entry) : self.open(entry))
             guard !self.windowClosed, origin == self.fileInteractionSession, request == self.navigationRequest else { if let reader = file.reader { await self.vault.release(reader) }; return }
-            show(file)
+            show(file, queue)
         }
     }
     /// Opens a video, photo, GIF or audio file straight into a floating picture.
     func openPicture(_ entry: ExplorerEntry) {
         guard !windowClosed, MediaStage.supported(entry), !entry.inTrash, ofOpenLibrary(entry) else { return }
-        let queue = visible.filter { $0.kind == entry.kind }, origin = fileInteractionSession
+        let siblings = visible, origin = fileInteractionSession
         attempt {
+            let queue = try await ExplorerMediaQueue.make(siblings, kind: entry.kind)
+            guard !self.windowClosed, origin == self.fileInteractionSession else { return }
             let file = try await self.open(entry)
             guard !self.windowClosed, origin == self.fileInteractionSession else { if let reader = file.reader { await self.vault.release(reader) }; return }
             self.stage.open(file, queue: queue, asPicture: true)
