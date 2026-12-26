@@ -59,6 +59,8 @@ import FileManagerCore
         // Retain the native source gap even if a cell scrolls out and is reused mid-drag.
         private var lifted: Set<UUID> = []
         private var marked: Row?
+        private struct DropKey: Equatable { var owner: UUID; var revision: UInt64; var moving: Set<UUID> }
+        private var eligibility: (key: DropKey, folders: Set<UUID>?)?
         init(_ parent: BookmarkShelf) { self.parent = parent }
 
         func install(_ table: UITableView) {
@@ -273,17 +275,24 @@ import FileManagerCore
             }
         }
 
+        private func permits(_ target: Target, moving: [UIDragItem]) -> Bool {
+            let key = DropKey(owner: parent.model.common.token, revision: parent.model.bookmarkRevision,
+                              moving: Set(moving.compactMap { ($0.localObject as? BookmarkDrag)?.id }))
+            if eligibility?.key != key { eligibility = (key, parent.model.bookmarks.dropFolders(for: key.moving)) }
+            guard let folders = eligibility?.folders else { return false }
+            let folder: UUID?
+            switch target { case .inside(let id): folder = id; case .gap: folder = parent.folder }
+            return folder.map(folders.contains) ?? true
+        }
+
         func tableView(_ table: UITableView, dropSessionDidUpdate session: any UIDropSession, withDestinationIndexPath destination: IndexPath?) -> UITableViewDropProposal {
             let point = session.location(in: table)
-            guard let target = target(point, table: table), self.tableView(table, canHandle: session) else {
+            guard let target = target(point, table: table), self.tableView(table, canHandle: session), permits(target, moving: session.items) else {
                 setMarked(nil, in: table); return UITableViewDropProposal(operation: .forbidden)
             }
-            if case .inside(let id) = target {
+            if case .inside = target {
                 let path = table.indexPathForRow(at: point)
                 setMarked(path.flatMap { source?.itemIdentifier(for: $0) }, in: table)
-                if session.items.contains(where: { ($0.localObject as? BookmarkDrag)?.id == id }) {
-                    setMarked(nil, in: table); return UITableViewDropProposal(operation: .forbidden)
-                }
                 return UITableViewDropProposal(operation: .move, intent: .insertIntoDestinationIndexPath)
             }
             setMarked(nil, in: table)
@@ -291,7 +300,7 @@ import FileManagerCore
         }
 
         func tableView(_ table: UITableView, dropSessionDidExit session: any UIDropSession) { setMarked(nil, in: table) }
-        func tableView(_ table: UITableView, dropSessionDidEnd session: any UIDropSession) { setMarked(nil, in: table) }
+        func tableView(_ table: UITableView, dropSessionDidEnd session: any UIDropSession) { eligibility = nil; setMarked(nil, in: table) }
 
         func tableView(_ table: UITableView, performDropWith coordinator: any UITableViewDropCoordinator) {
             defer { setMarked(nil, in: table) }

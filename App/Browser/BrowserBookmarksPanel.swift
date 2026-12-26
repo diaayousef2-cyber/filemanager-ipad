@@ -23,6 +23,10 @@ struct BrowserBookmarksPanel: View {
             contents(nil)
                 .navigationDestination(for: UUID.self) { contents($0) }
         }
+        .onChange(of: model.bookmarkRevision) { _, _ in
+            let next = model.bookmarks.currentFolderPath(previous: path)
+            if path != next { path = next }
+        }
         .environment(\.insidePanel, true)
         .presentationDetents([.large]).presentationSizing(.form)
     }
@@ -59,7 +63,7 @@ private struct BookmarkFolderView: View {
             BookmarkShelf(model: model, folder: folder, query: query,
                           open: { item in
                               if item.isFolder { openFolder(item.id) }
-                              else if let url = item.address.flatMap(URL.init(string:)) { model.loadPage(url); close() }
+                              else if let url = item.address.flatMap(URL.init(string:)), model.loadPage(url) { close() }
                           }, edit: { editing = $0 }, remove: { item in
                               if item.isFolder { ask(item) } else { model.deleteBookmark(item.id) }
                           }, close: close)

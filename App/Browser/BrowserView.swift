@@ -78,10 +78,15 @@ struct BrowserView: View {
                 if request.available(in: model) { panelView(request.panel, close: { closeSheet(request.id) }).modifier(seen(request)) }
             }
             .modifier(BrowserChoiceSheets(model: model, enabled: panel == nil, finished: { queued = makeRequest(.downloads) }, dismissed: showQueued))
-            // What waits opens also when whatever was before it left without a word.
+            // A normal dismissal is event-driven. Two bounded watchdogs only cover the UIKit
+            // case where a requested panel never appears or reports its disappearance.
+            .onChange(of: onScreen.isEmpty) { _, empty in if empty { showQueued() } }
+            .onChange(of: choiceShowing) { _, visible in if !visible { showQueued() } }
             .task(id: queued?.id) {
-                while queued != nil {
-                    do { try await Task.sleep(for: .seconds(1.2)) } catch { return }
+                guard let id = queued?.id else { return }
+                for delay in [Duration.milliseconds(1200), .seconds(2)] {
+                    do { try await Task.sleep(for: delay) } catch { return }
+                    guard queued?.id == id else { return }
                     dropLost(); showQueued()
                 }
             }
@@ -185,9 +190,13 @@ struct BrowserView: View {
         }
     }
 
+    private var choiceShowing: Bool {
+        model.saveQuestion != nil || model.streamRequest != nil || model.detection != nil
+    }
+
     /// Something is presented over the browser: questions and errors wait.
     private var covered: Bool {
-        sheet != nil || panel != nil || overview != nil || groupDraft != nil || lift.held != nil || model.saveQuestion != nil || model.streamRequest != nil || model.detection != nil
+        sheet != nil || panel != nil || overview != nil || groupDraft != nil || lift.held != nil || choiceShowing
     }
 
     private var context: BrowserBarContext {
@@ -202,8 +211,8 @@ struct BrowserView: View {
     }
 
     private var undoOffer: some View {
-        ZStack {
-            if let reading = model.root.readingList, sheet == nil, overview == nil { ReadingUndoOffer(reading: reading) }
+        VStack(spacing: Design.Space.s) {
+            if let reading = model.root.readingList, !reading.removed.isEmpty, sheet == nil, overview == nil { ReadingUndoOffer(reading: reading) }
             if let batch = model.closedBatch, batch.session == model.selectedSession, overview == nil {
                 HStack(spacing: Design.Space.m) {
                     SymbolTile(symbol: "square.on.square.dashed", tint: model.tint)
@@ -281,7 +290,7 @@ struct BrowserView: View {
 
     private func showQueued() {
         // Asked for while the last one is still leaving, a panel is refused by UIKit and never comes: its leaving calls
-        // this again. (Should one never say that it left, the loop above opens the next after three seconds.)
+        // this again. (If UIKit never says so, the final watchdog releases the stale presentation after three seconds.)
         guard onScreen.isEmpty || queued.map({ Date().timeIntervalSince($0.made) > 3 }) == true else { return }
         guard let next = queued, panel == nil, sheet == nil, model.saveQuestion == nil, model.streamRequest == nil, model.detection == nil else { return }
         queued = nil; show(next)

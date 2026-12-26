@@ -8,6 +8,28 @@ struct PopupManager: View {
     var globalOnly = false
     /// Off inside a panel that has the title already.
     var titled = true
+    var body: some View {
+        // Never re-use a draft or its captured address after switching windows/profiles/tabs.
+        // Redirects within one tab deliberately keep its initially requested address.
+        PopupRuleEditor(model: model, globalOnly: globalOnly, titled: titled)
+            .id(Context(window: model.tabDragToken, profile: model.selectedSession, tab: globalOnly ? nil : model.selectedTab))
+    }
+
+    private struct Context: Hashable { let window: UUID, profile: UUID; let tab: UUID? }
+
+    static func draftAddresses(opened: (source: URL?, initial: URL)?, blocked: [ShieldBlockedPopup], current: URL?) -> (source: URL?, target: URL?) {
+        if let opened { return (opened.source, opened.initial) }
+        for record in blocked {
+            if let url = record.url, HTTPPolicy.allowed(url) { return (record.source, url) }
+        }
+        return (current, nil)
+    }
+}
+
+private struct PopupRuleEditor: View {
+    @ObservedObject var model: BrowserModel
+    let globalOnly: Bool
+    let titled: Bool
     private static let tint = BrowserSettingsPage.popups.tint
     @State private var decision = PopupRule.Decision.block
     @State private var scope = Scope.website
@@ -45,7 +67,7 @@ struct PopupManager: View {
             if let opened = model.popupOrigin(model.selectedTab), !globalOnly { openedSection(opened.source, opened.initial) }
             editor
             if temporary {
-                Section { NoticeBanner("Only for this Incognito session", detail: "These rules are kept in memory and disappear when the session closes.", symbol: "eye.slash.fill") }
+                Section { NoticeBanner("Only while Incognito is open", detail: "Incognito windows share these rules. Closing the last Incognito session removes them.", symbol: "eye.slash.fill") }
                     .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             }
             ForEach(PopupRule.Decision.allCases, id: \.self) { action in ruleSection(action, rules: visibleRules) }
@@ -83,11 +105,8 @@ struct PopupManager: View {
     private func fill() {
         guard !initialized else { return }; initialized = true
         guard !globalOnly else { return }
-        if let opened = model.popupOrigin(model.selectedTab) { apply(origin: opened.source, initial: opened.initial) }
-        else {
-            source = model.currentPageURL?.absoluteString ?? ""
-            if let blocked = model.currentShieldTab?.blocked.first?.url, HTTPPolicy.allowed(blocked) { target = blocked.absoluteString }
-        }
+        let draft = PopupManager.draftAddresses(opened: model.popupOrigin(model.selectedTab), blocked: model.currentShieldTab?.blocked ?? [], current: model.currentPageURL)
+        source = draft.source?.absoluteString ?? ""; target = draft.target?.absoluteString ?? ""
     }
 
     private func ruleSection(_ action: PopupRule.Decision, rules: [PopupRule]) -> some View {

@@ -129,10 +129,10 @@ extension BrowserModel {
         savedOpening?.task.cancel(); savedOpening = nil
         if let open = tabs.first(where: { readerArticles[$0.id]?.saved == id }) { selectTab(open.id); return }
         let request = UUID(), previous = pages[source.tab]?.article?.id, list = reading
-        let task = Task { [weak self] in
+        let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { if self.savedOpening?.request == request { self.savedOpening = nil } }
-            func wanted() -> Bool {
+            let wanted: @MainActor () -> Bool = {
                 self.savedOpening?.request == request && self.holds(source, selected: true) && self.pages[source.tab]?.article?.id == previous
             }
             do {

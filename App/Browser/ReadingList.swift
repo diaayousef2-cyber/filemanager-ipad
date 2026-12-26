@@ -317,7 +317,7 @@ import FileManagerCore
 
     /// Read one published edition, not an old body with a replacement's searchable text.
     /// Unrelated catalog edits do not invalidate this read. At most one retry, never a polling loop.
-    func document(_ id: UUID, stillWanted: () -> Bool) async throws -> (ReadingEntry, Data, String) {
+    func document(_ id: UUID, stillWanted: @MainActor () -> Bool) async throws -> (ReadingEntry, Data, String) {
         for _ in 0..<2 {
             if publishingID == id { _ = try? await publishing?.value }
             try Task.checkCancellation()

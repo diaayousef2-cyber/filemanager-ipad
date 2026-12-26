@@ -164,21 +164,34 @@ public struct BookmarkTree: Codable, Equatable, Sendable {
     }
 
     /// Every folder in display order with its depth (top level 0).
-    public var folders: [(folder: BrowserBookmark, depth: Int)] { folderRows(moving: nil, destinationsOnly: false) }
+    public var folders: [(folder: BrowserBookmark, depth: Int)] { folderRows(moving: [], destinationsOnly: false) }
 
     /// Only actual legal destinations for this item (or for a new bookmark).
     public func destinations(for moving: UUID?) -> [(folder: BrowserBookmark, depth: Int)] {
-        folderRows(moving: moving, destinationsOnly: true)
+        folderRows(moving: moving.map { [$0] } ?? [], destinationsOnly: true)
     }
 
-    private func folderRows(moving: UUID?, destinationsOnly: Bool) -> [(folder: BrowserBookmark, depth: Int)] {
+    /// One projection for the entire drag. Root is a legal target iff the result is non-nil.
+    /// A folder's height includes all of its leaves, just as the final move does.
+    public func dropFolders(for moving: Set<UUID>) -> Set<UUID>? {
+        guard !moving.isEmpty, moving.isSubset(of: Set(items.map(\.id))) else { return nil }
+        return Set(folderRows(moving: moving, destinationsOnly: true).map(\.folder.id))
+    }
+
+    /// A sheet may still be open when another window moves or deletes one of its folders.
+    public func currentFolderPath(previous: [UUID]) -> [UUID] {
+        for id in previous.reversed() where item(id)?.isFolder == true { return path(to: id).map(\.id) }
+        return []
+    }
+
+    private func folderRows(moving: Set<UUID>, destinationsOnly: Bool) -> [(folder: BrowserBookmark, depth: Int)] {
         let children = childrenIndex
-        let required = moving.map { height(of: $0, using: children) } ?? 1
+        let required = moving.lazy.map { height(of: $0, using: children) }.max() ?? 1
         var result: [(folder: BrowserBookmark, depth: Int)] = []
         func walk(_ parent: UUID?, _ depth: Int) {
             if destinationsOnly && depth + 1 + required > Self.maximumDepth { return }
             guard let siblings = children[parent] else { return }
-            for folder in siblings where folder.isFolder && folder.id != moving {
+            for folder in siblings where folder.isFolder && !moving.contains(folder.id) {
                 result.append((folder, depth))
                 walk(folder.id, depth + 1)
             }
