@@ -37,7 +37,8 @@ extension VaultChecks {
             let first = try await patient.open(), before = try await Picture.of(first)
             func save(_ title: String, _ store: VaultStore) async throws {
                 var entry = ReadingEntry(id: UUID(uuidString: "33333333-0000-4000-8000-000000000001")!, address: "https://example.com/", title: title); entry.kind = .article
-                let packet = try ReadingPacket(entry: entry, body: Data(("<p>" + title + "</p>").utf8), text: title, pictures: [], thumbnail: nil)
+                let packet = try ReadingPacket(entry: entry, body: Data(("<p>" + title + "</p>").utf8), text: title,
+                                               pictures: [("image/png", Data(title.utf8))], thumbnail: nil)
                 try await store.publishReading(packet, session: store.metadataSession())
             }
             try await save("Old page", first)
@@ -72,7 +73,12 @@ extension VaultChecks {
             }
             func pageTitle(_ index: URL) throws -> String {
                 let master = patient.master, folders = VaultStore.readingFolders(in: index) { master }
-                return String(decoding: try folders.file(UUID(uuidString: "33333333-0000-4000-8000-000000000001")!, ReadingPacket.textFile), as: UTF8.self)
+                let id = UUID(uuidString: "33333333-0000-4000-8000-000000000001")!
+                let title = String(decoding: try folders.file(id, ReadingPacket.textFile), as: UTF8.self)
+                let entry = try JSONDecoder().decode(ReadingEntry.self, from: folders.file(id, ReadingPacket.entryFile))
+                guard entry.title == title, try folders.file(id, ReadingPacket.bodyFile) == Data(("<p>" + title + "</p>").utf8),
+                      try folders.file(id, ReadingPacket.pictureFile(0)) == Data(title.utf8) else { throw FMError.conflict }
+                return title
             }
 
             let calm = try patient.copy(to: base.appendingPathComponent("calm", isDirectory: true)), store = try await calm.open()

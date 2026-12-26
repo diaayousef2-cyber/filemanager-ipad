@@ -7,8 +7,8 @@ import Crypto
 
 /// Bringing an earlier backup up to date: only new files are written, instead of the whole library once more.
 ///
-/// The backup is complete and can be restored wherever this is stopped (the app ends, the drive is pulled out or
-/// full, the library locks). `updateFolder` in it says that an update began; what no record names is then ignored.
+/// The backup can be restored from its committed inventory when stopped. The temporary inventory in the
+/// authenticated work folder and the previous inventory prove which otherwise unlisted payloads belong to an update.
 /// 1. New files, and those the backup holds only damaged, are written under other names and moved in, each in one rename.
 ///    Every file that is there already is read and authenticated, never taken for good by its size or date.
 /// 2. The new inventory takes the place of the old one in one rename. Its journal is empty and the inventory before
@@ -21,7 +21,7 @@ extension VaultStore {
     }
     // Unlike a filesystem attribute, this ownership witness survives backup drives without xattrs.
     // A coincidentally named user folder is never authority to empty it, or to relax restore checks.
-    private static func updateWorkspace(in index: URL, vault: UUID, master: SymmetricKey) -> URL {
+    static func updateWorkspace(in index: URL, vault: UUID, master: SymmetricKey) -> URL {
         let domain = Data(("FileManager/backup-workspace/v1/" + vault.uuidString.lowercased()).utf8)
         let tag = HMAC<SHA256>.authenticationCode(for: domain, using: master).prefix(16).map { String(format: "%02x", $0) }.joined()
         return index.appendingPathComponent(updateFolder, isDirectory: true).appendingPathComponent("work-" + tag, isDirectory: true)
@@ -30,6 +30,21 @@ extension VaultStore {
         let work = updateWorkspace(in: index, vault: vault, master: master)
         guard try exists(work.deletingLastPathComponent()) else { return false }
         return try exists(work)
+    }
+    static func updateIntent(in workspace: URL, vault: UUID) -> URL {
+        workspace.appendingPathComponent("intent-" + vault.uuidString.lowercased() + ".dat")
+    }
+    /// Stream an authenticated snapshot only when actual unlisted payloads need proof.
+    static func proveUpdatePayloads(_ urls: [URL], master: SymmetricKey, remaining: inout Set<UUID>) throws {
+        for url in urls where !remaining.isEmpty {
+            guard try FileSystemSupport.Stamp.existing(url) != nil else { continue }
+            let reader = try CryptoReader(url: url, master: master, domain: VaultLedger.domain)
+            defer { reader.revoke() }
+            try InventoryCodec.decodeSnapshot(reader, maximum: VaultLedger.maximumSnapshot) {
+                if !$0.folder { remaining.remove($0.storageID) }
+            }
+            guard reader.stillMatchesScan(reader.openingRevision) else { throw FMError.conflict }
+        }
     }
 
     /// An earlier backup of the open library, and how it differs from the library now.
@@ -132,8 +147,17 @@ extension VaultStore {
         var begun = false
         defer { if !begun, !resumed { try? Self.finishWorkspace(stage) } }
         if resumed {
-            // Keep the durable marker while resetting scratch after a failed update.
-            try FileSystemSupport.forEachChild(in: stage) { try FileSystemSupport.remove($0) }
+            // Keep authenticated intent snapshots while resetting scratch: they prove the custody
+            // of published payloads from a previous interruption, even when the source changed since.
+            let ids = [s.catalog.vaultID] + (s.spare.map { [$0.vault] } ?? [])
+            let plans = Set(ids.map { Self.updateIntent(in: stage, vault: $0).lastPathComponent })
+            try FileSystemSupport.forEachChild(in: stage) { url in
+                if plans.contains(url.lastPathComponent) { return }
+                if url.lastPathComponent.hasPrefix("intent-") {
+                    throw FMError.unsupported("This backup contains an unrecognized update plan. Nothing in that plan was removed. Choose a different folder for a new backup.")
+                }
+                try FileSystemSupport.remove(url)
+            }
         } else { try fm.createDirectory(at: stage, withIntermediateDirectories: false) }
         try FileSystemSupport.synchronizeDirectory(wrapper)
         try FileSystemSupport.synchronizeDirectory(index)
@@ -163,24 +187,35 @@ extension VaultStore {
             let total = prepared.libraries.reduce(Int64(0)) { $0 + $1.source.records.values.reduce(0) { $0 + ($1.folder ? 0 : $1.size) } }
             var done: Int64 = 0, written = 0, damaged: [String] = []
             // Prove the ownership of every proposed deletion before publishing either inventory.
-            let removals = try prepared.libraries.map { try Self.removals(from: $0.source, in: $0.place, resumed: resumed) }
+            let removals = try prepared.libraries.map { try Self.removals(from: $0.source, in: $0.place, workspace: stage, resumed: resumed) }
+            // A resumed update can still have payloads named only by the previous snapshot.
+            // Retire them durably before replacing that witness again, even on a second interruption.
+            for (i, library) in prepared.libraries.enumerated() {
+                if !removals[i].retired.isEmpty {
+                    try Self.pruneBlobs(in: library.place, allowed: removals[i].retired)
+                }
+            }
             for (source, place) in prepared.libraries {
                 if try !Self.exists(place) {
                     try FileManager.default.createDirectory(at: place, withIntermediateDirectories: false)
                     try FileSystemSupport.synchronizeDirectory(place.deletingLastPathComponent())
                 }
+                // Install the intent before the first payload gets a visible storage name.
+                // The same snapshot inode later becomes the committed inventory; no duplicate
+                // snapshot data is written or retained on a completed update.
+                try Self.prepareUpdateInventory(source, workspace: stage)
                 try Self.addMissing(from: source, to: place, done: &done, total: total, written: &written, progress: progress)
             }
             // The second library first: the main one's catalog names it.
             for (source, place) in prepared.libraries {
                 try Self.requireNoUnsettledCopies(in: source.directory)
-                try Self.switchOver(source, place: place, issues: prepared.issues)
+                try Self.switchOver(source, place: place, workspace: stage, issues: prepared.issues)
                 let lost = try Self.updateReading(from: source, to: place)
                 if lost > 0 { damaged.append(source.main ? "Saved web pages (\(lost))" : "Second library file") }
             }
             try Self.sealStage(index.deletingLastPathComponent(), index: index)
             for (i, library) in prepared.libraries.enumerated() {
-                try Self.removeUnneeded(library.source, in: library.place, allowed: removals[i])
+                try Self.removeUnneeded(library.source, in: library.place, allowed: removals[i].current)
             }
             try FileSystemSupport.synchronizeDirectory(index)
             try Self.finishWorkspace(stage)
@@ -249,14 +284,19 @@ extension VaultStore {
         }
         try FileSystemSupport.synchronizeDirectory(place)
     }
-    private static func switchOver(_ library: Source, place: URL, issues: [BackupListReview.Entry]) throws {
+    private static func prepareUpdateInventory(_ library: Source, workspace: URL) throws {
+        let stage = library.target, master = try library.lease.master()
+        try VaultLedger.create(in: stage, master: master, items: Array(library.records.values))
+        for name in [VaultLedger.snapshotName, VaultLedger.journalName] { try syncBackupFile(stage.appendingPathComponent(name)) }
+        try FileSystemSupport.replace(updateIntent(in: workspace, vault: library.vault), with: stage.appendingPathComponent(VaultLedger.snapshotName))
+        try FileSystemSupport.synchronizeDirectory(workspace)
+    }
+    private static func switchOver(_ library: Source, place: URL, workspace: URL, issues: [BackupListReview.Entry]) throws {
         let stage = library.target, fm = FileManager.default, master = try library.lease.master()
         func put(_ name: String, as target: String? = nil) throws {
             try FileSystemSupport.replace(place.appendingPathComponent(target ?? name), with: stage.appendingPathComponent(name))
             try FileSystemSupport.synchronizeDirectory(place)
         }
-        try VaultLedger.create(in: stage, master: master, items: Array(library.records.values))
-        for name in [VaultLedger.snapshotName, VaultLedger.journalName] { try syncBackupFile(stage.appendingPathComponent(name)) }
         // Publish new omissions before the inventory switches; never drop an earlier omission
         // until a verified list has actually been installed in this library's destination.
         let previous = try backupOmissions(in: place, master: master)
@@ -276,7 +316,9 @@ extension VaultStore {
             try syncBackupFile(copy)
             try put(VaultLedger.previousName)
         }
-        try put(VaultLedger.snapshotName)
+        try FileSystemSupport.replace(place.appendingPathComponent(VaultLedger.snapshotName), with: updateIntent(in: workspace, vault: library.vault))
+        try FileSystemSupport.synchronizeDirectory(place)
+        try FileSystemSupport.synchronizeDirectory(workspace)
         try put(VaultLedger.journalName)
         // A list that is damaged in the library, or gone from it, stays as the backup has it.
         var remaining = omitted
@@ -298,13 +340,18 @@ extension VaultStore {
         let source = readingFolders(in: library.directory, key: key), copied = readingFolders(in: library.target, key: key), output = readingFolders(in: place, key: key)
         // This slot is OUTSIDE disposable scratch. After a restart either edition can remain in
         // it, but the actual page was always present, whole; never recursively discard the slot.
-        let prefix = ".page-" + updateWorkspace(in: place, vault: library.vault, master: try key()).lastPathComponent + "-"
+        let tag = updateWorkspace(in: place, vault: library.vault, master: try key()).lastPathComponent
+        let prefix = ".page-" + tag + "-", retiredPrefix = ".retired-page-" + tag + "-"
         if try exists(output.root) {
             try FileSystemSupport.forEachChild(in: output.root) { slot in
                 let name = slot.lastPathComponent
-                guard name.hasPrefix(prefix), let id = UUID(uuidString: String(name.dropFirst(prefix.count))),
-                      name == prefix + id.uuidString.lowercased() else { return }
-                _ = try backupPageProof(id, at: output.folder(id), in: output, complete: true)
+                let isRetired = name.hasPrefix(retiredPrefix)
+                let kind = isRetired ? retiredPrefix : prefix
+                guard name.hasPrefix(kind), let id = UUID(uuidString: String(name.dropFirst(kind.count))),
+                      name == kind + id.uuidString.lowercased() else { return }
+                // Replacement slots are discarded only when a complete visible edition exists.
+                // A retirement slot was already removed from the backup's visible inventory in one move.
+                if !isRetired { _ = try backupPageProof(id, at: output.folder(id), in: output, complete: true) }
                 try discardPage(at: slot, proof: backupPageProof(id, at: slot, in: output))
             }
         }
@@ -377,11 +424,19 @@ extension VaultStore {
     }
     private static func discardPage(at folder: URL, proof: [String: FileSystemSupport.Stamp]) throws {
         let entry = ReadingPacket.entryFile
-        for name in proof.keys.filter({ $0 != entry }) + (proof[entry] == nil ? [] : [entry]) {
+        func remove(_ name: String) throws {
             try Task.checkCancellation()
             let file = folder.appendingPathComponent(name)
             guard try FileSystemSupport.Stamp(file) == proof[name] else { throw FMError.conflict }
             try FileSystemSupport.unlinkFile(file)
+        }
+        for name in proof.keys where name != entry { try remove(name) }
+        // If power is lost, the remaining files always still have their authenticated entry,
+        // or the folder is entirely empty. Do not let it lose its ownership witness first.
+        try FileSystemSupport.synchronizeDirectory(folder)
+        if proof[entry] != nil {
+            try remove(entry)
+            try FileSystemSupport.synchronizeDirectory(folder)
         }
         // A foreign file added during the check stays on disk, including across relaunch.
         try FileSystemSupport.removeEmptyDirectory(folder)
@@ -389,42 +444,41 @@ extension VaultStore {
     }
     /// Filename shape alone cannot distinguish an abandoned payload from one the backup
     /// really owned. Record only actual removal candidates, not a second copy of the full inventory.
-    private static func removals(from library: Source, in place: URL, resumed: Bool) throws -> [UUID: FileSystemSupport.Stamp] {
-        guard try exists(place) else { return [:] }
+    private typealias BlobProof = [UUID: FileSystemSupport.Stamp]
+    private static func removals(from library: Source, in place: URL, workspace: URL, resumed: Bool) throws -> (current: BlobProof, retired: BlobProof) {
+        guard try exists(place) else { return ([:], [:]) }
         let kept = Set(library.records.values.lazy.filter { !$0.folder }.map(\.storageID))
         var candidates: [UUID: FileSystemSupport.Stamp] = [:]
         try FileSystemSupport.forEachChild(in: place) { file in
             let name = file.lastPathComponent
             if name.hasSuffix(".deleted"), UUID(uuidString: String(name.dropLast(8))) != nil { throw backupAsideError }
-            guard name.hasSuffix(".dat"), let id = UUID(uuidString: String(name.dropLast(4))), !kept.contains(id) else { return }
+            guard name.hasSuffix(".dat"), let id = UUID(uuidString: String(name.dropLast(4))) else { return }
             guard name == blob(id, in: place).lastPathComponent, candidates[id] == nil else { throw FMError.conflict }
+            guard !kept.contains(id) else { return }
             candidates[id] = try FileSystemSupport.Stamp(file)
         }
-        guard !candidates.isEmpty else { return [:] }
+        guard !candidates.isEmpty else { return ([:], [:]) }
         var unknown = Set(candidates.keys)
         let master = try library.lease.master()
         do {
             let old = try VaultLedger.load(from: place, master: master)
+            guard !old.damaged, !old.rebuilt else {
+                throw FMError.unsupported("This backup needs recovery before removing any old files. Choose a different folder for a new backup.")
+            }
             for item in old.items.values where !item.folder { unknown.remove(item.storageID) }
         }
+        let retired = unknown
         if resumed, !unknown.isEmpty {
-            // After a previous inventory switch, its earlier generation still proves these names.
-            let previous = place.appendingPathComponent(VaultLedger.previousName)
-            if try FileSystemSupport.Stamp.existing(previous) != nil {
-                let reader = try CryptoReader(url: previous, master: master, domain: VaultLedger.domain)
-                defer { reader.revoke() }
-                try InventoryCodec.decodeSnapshot(reader, maximum: VaultLedger.maximumSnapshot) {
-                    if !$0.folder { unknown.remove($0.storageID) }
-                }
-                guard reader.stillMatchesScan(reader.openingRevision) else { throw FMError.conflict }
-            }
+            // Either the previous committed generation or a durable unpublished intent must claim them.
+            try proveUpdatePayloads([place.appendingPathComponent(VaultLedger.previousName), updateIntent(in: workspace, vault: library.vault)],
+                                    master: master, remaining: &unknown)
         }
         guard unknown.isEmpty else {
             throw FMError.unsupported("This backup contains unlisted files. They were kept. Recover them first, or choose a different folder for a new backup.")
         }
-        return candidates
+        return (candidates.filter { !retired.contains($0.key) }, candidates.filter { retired.contains($0.key) })
     }
-    private static func removeUnneeded(_ library: Source, in place: URL, allowed: [UUID: FileSystemSupport.Stamp]) throws {
+    private static func pruneBlobs(in place: URL, allowed: BlobProof) throws {
         for (id, expected) in allowed {
             try Task.checkCancellation()
             let file = blob(id, in: place)
@@ -433,11 +487,22 @@ extension VaultStore {
             guard try FileSystemSupport.Stamp.existing(aside(id, in: place)) == nil else { throw backupAsideError }
             try FileSystemSupport.unlinkFile(file)
         }
+        // Establish every deletion before its previous inventory witness can be removed or overwritten.
+        try FileSystemSupport.synchronizeDirectory(place)
+    }
+    private static func removeUnneeded(_ library: Source, in place: URL, allowed: BlobProof) throws {
+        try pruneBlobs(in: place, allowed: allowed)
         let previous = place.appendingPathComponent(VaultLedger.previousName)
         if try FileSystemSupport.Stamp.existing(previous) != nil { try FileSystemSupport.unlinkFile(previous) }
         let source = readingFolders(in: library.directory) { try library.lease.master() }, output = readingFolders(in: place) { try library.lease.master() }
+        let tag = updateWorkspace(in: place, vault: library.vault, master: try library.lease.master()).lastPathComponent
         for id in try output.pages().subtracting(source.pages()) {
-            try discardPage(at: output.folder(id), proof: backupPageProof(id, at: output.folder(id), in: output))
+            let target = output.folder(id), proof = try backupPageProof(id, at: target, in: output)
+            // A live page disappears in one directory rename, not as a sequence of missing files.
+            let slot = output.root.appendingPathComponent(".retired-page-" + tag + "-" + id.uuidString.lowercased(), isDirectory: true)
+            try FileSystemSupport.move(target, to: slot)
+            try FileSystemSupport.synchronizeDirectory(output.root)
+            try discardPage(at: slot, proof: proof)
         }
         try FileSystemSupport.synchronizeDirectory(place)
     }

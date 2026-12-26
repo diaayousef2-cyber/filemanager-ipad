@@ -170,11 +170,11 @@ extension VaultStore {
 
     /// Checks the inventories, and the presence and length of every file, before a replacement
     /// spends hours copying. Authentication remains in the single streaming copy.
-    /// `updating`: the last update of this backup was stopped. The files it had added or not yet removed are no
-    /// part of the library it holds, and a new inventory may still lie beside the journal of the one before.
-    private static func preflight(_ directory: URL, _ key: SymmetricKey, updating: Bool) throws -> VaultLedger.Loaded {
+    /// During a stopped update, only payloads claimed by an authenticated intended or previous inventory
+    /// may be ignored. A working directory name alone is not a reason to ignore an unlisted member.
+    private static func preflight(_ directory: URL, _ key: SymmetricKey, intent: URL?) throws -> VaultLedger.Loaded {
         let loaded = try VaultLedger.load(from: directory, master: key)
-        if updating, loaded.ledger.pending == .emptyJournal, !loaded.damaged { loaded.ledger.pending = nil }
+        if intent != nil, loaded.ledger.pending == .emptyJournal, !loaded.damaged { loaded.ledger.pending = nil }
         guard loaded.ledger.pending == nil,
               try FileSystemSupport.Stamp.existing(directory.appendingPathComponent(VaultLedger.repairMarker)) == nil else {
             throw FMError.unsupported("The backup needs recovery. Your current library was kept.")
@@ -186,10 +186,23 @@ extension VaultStore {
             guard try FileSystemSupport.Stamp(blob(item.storageID, in: directory)).length == CryptoReader.encryptedLength(UInt64(item.size)) else { throw FMError.invalidData }
             referenced.insert(item.storageID)
         }
+        var extra = Set<UUID>()
         try FileSystemSupport.forEachChild(in: directory) { url in
             let name = url.lastPathComponent
-            if name.hasSuffix(".deleted") || (!updating && name.hasSuffix(".dat") && UUID(uuidString: String(name.dropLast(4))).map({ !referenced.contains($0) }) == true) {
+            if name.hasSuffix(".deleted") {
                 throw FMError.unsupported("The backup contains unlisted files. Recover them before replacing the library.")
+            }
+            if name.hasSuffix(".dat"), let id = UUID(uuidString: String(name.dropLast(4))) {
+                guard name == blob(id, in: directory).lastPathComponent, referenced.contains(id) || intent != nil else {
+                    throw FMError.unsupported("The backup contains unlisted files. Recover them before replacing the library.")
+                }
+                if !referenced.contains(id) { extra.insert(id) }
+            }
+        }
+        if let intent, !extra.isEmpty {
+            try proveUpdatePayloads([directory.appendingPathComponent(VaultLedger.previousName), intent], master: key, remaining: &extra)
+            guard extra.isEmpty else {
+                throw FMError.unsupported("This backup contains files not named by the update. Recover them before replacing the library.")
             }
         }
         return loaded
@@ -209,12 +222,15 @@ extension VaultStore {
         var combinedTotal: Int64 = 0
         if strict {
             let updating = try Self.isBeingUpdated(source, vault: catalog.vaultID, master: master)
-            checkedMain = try Self.preflight(source, master, updating: updating)
+            let workspace = Self.updateWorkspace(in: source, vault: catalog.vaultID, master: master)
+            let intent = updating ? Self.updateIntent(in: workspace, vault: catalog.vaultID) : nil
+            checkedMain = try Self.preflight(source, master, intent: intent)
             if hasSpare {
                 guard let reference, let spareCatalog = try? VaultCatalog.read(reference.directory(in: source)), spareCatalog.vaultID == reference.vault else {
                     throw FMError.unsupported("The second library is missing or damaged. Your current library was kept.")
                 }
-                checkedSpare = try Self.preflight(reference.directory(in: source), reference.master, updating: updating)
+                checkedSpare = try Self.preflight(reference.directory(in: source), reference.master,
+                                                  intent: updating ? Self.updateIntent(in: workspace, vault: reference.vault) : nil)
             }
             var required: UInt64 = 16 * 1_048_576
             for loaded in [checkedMain, checkedSpare].compactMap({ $0 }) {
