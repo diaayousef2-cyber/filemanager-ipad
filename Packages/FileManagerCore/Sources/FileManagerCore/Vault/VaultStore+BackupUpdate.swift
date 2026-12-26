@@ -409,7 +409,7 @@ extension VaultStore {
             try FileSystemSupport.move(page, to: slot)
             try FileSystemSupport.synchronizeDirectory(output.root)
             do { try FileSystemSupport.exchange(slot, target) }
-            catch let e as POSIXError where [.ENOTSUP, .EINVAL, .EXDEV, .ENOSYS].contains(e.code) {
+            catch let e as POSIXError where FileSystemSupport.exchangeUnsupported(e) {
                 throw FMError.unsupported("This drive cannot replace a saved web page in one step. The previous page was kept. Choose a different folder for a new backup.")
             }
             try FileSystemSupport.synchronizeDirectory(output.root)

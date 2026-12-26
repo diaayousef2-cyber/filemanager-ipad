@@ -111,6 +111,11 @@ enum FileSystemSupport {
     }
 
     static func failure(_ code: Int32) -> Error { code == EEXIST ? FMError.nameTaken : POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
+    /// The platform's exchange primitive is unavailable; do not substitute a non-atomic move.
+    static func exchangeUnsupported(_ error: POSIXError) -> Bool {
+        let code = error.code.rawValue
+        return code == ENOTSUP || code == EINVAL || code == EXDEV || code == ENOSYS
+    }
     /// Nothing exists at the path.
     static func isMissing(_ error: Error) -> Bool {
         if let error = error as? CocoaError { return error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile }
