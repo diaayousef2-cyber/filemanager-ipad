@@ -1,0 +1,7 @@
+# From My Files, Hardware Monitor on or off. Never touches folders in the order that opens the private library.
+shot
+tap:455,360 wait:0.7 shot            # Downloads folder
+tap:88,32 wait:0.5
+tap:938,32 shot tap:605,760          # + menu, closed by a tap beside it
+tap:993,32 shot tap:605,760          # view menu
+tap:1050,32 shot tap:909,32         # select mode, Done
