@@ -7,6 +7,7 @@ extension MediaStage {
     /// The other library opens: every window steps off the stage, paused, until `stepBack`.
     func stepAside() {
         guard away == nil else { return }
+        finishRetiring()
         albumQueueTask?.cancel(); albumQueueRevision = UUID(); dropPrepared()
         var next = state
         let windows = next.take(Set(items.keys))
@@ -55,6 +56,7 @@ extension MediaStage {
         spreads = [:]
         albumQueueTask?.cancel(); albumQueueRevision = UUID(); dropPrepared()
         for item in Array(items.values) { close(item.id, gracefully: false) }
+        finishRetiring()
     }
 
     /// Reopens sealed private windows where they were, playing if they were.

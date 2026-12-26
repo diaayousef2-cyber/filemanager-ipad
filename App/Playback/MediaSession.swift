@@ -23,7 +23,7 @@ import FileManagerCore
     private var audioEpoch: UInt64 = 0, audioSequence: UInt64 = 0
     private var audioUpdate: Task<Void, Never>?
     private var audioObservers: [NSObjectProtocol] = []
-    private var artwork: (id: String, art: MPMediaItemArtwork?)?
+    private var artwork: (id: UUID, art: MPMediaItemArtwork?)?
     private var artworkTask: Task<Void, Never>?
     /// The system hears of a jump at most once a second: a clip of half a second repeats faster.
     private var jumpAt: CFTimeInterval = 0
@@ -49,11 +49,12 @@ import FileManagerCore
     func unregister(_ controller: PlaybackController) {
         controllers.removeAll { $0.value == nil || $0.value === controller }
         if primary === controller { primary = nil }
+        if artwork?.id == controller.file.id { clearArtwork() }
         changed(nil)
         if live.isEmpty {
             volumeObservation?.invalidate(); volumeObservation = nil
             jumpWork?.cancel(); jumpWork = nil
-            artworkTask?.cancel(); artworkTask = nil; artwork = nil
+            clearArtwork()
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             MPNowPlayingInfoCenter.default().playbackState = .stopped
             mixingNow = nil
@@ -208,6 +209,7 @@ import FileManagerCore
     private func publish() {
         let center = MPNowPlayingInfoCenter.default()
         guard let player = primary, !player.stopped, player.duration > 0 || player.playing else {
+            clearArtwork()
             center.nowPlayingInfo = nil; center.playbackState = .stopped; return
         }
         let reveal = !player.privateMedia || UserDefaults.standard.bool(forKey: Self.privateDetailsKey)
@@ -219,8 +221,9 @@ import FileManagerCore
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyMediaType: player.file.entry.kind == .audio ? MPNowPlayingInfoMediaType.audio.rawValue : MPNowPlayingInfoMediaType.video.rawValue,
         ]
+        if !reveal || artwork?.id != player.file.id { clearArtwork() }
         if reveal { loadArtwork(for: player) }
-        if reveal, let artwork, artwork.id == player.file.entry.id, let art = artwork.art { info[MPMediaItemPropertyArtwork] = art }
+        if reveal, let artwork, artwork.id == player.file.id, let art = artwork.art { info[MPMediaItemPropertyArtwork] = art }
         center.nowPlayingInfo = info
         center.playbackState = player.playing ? .playing : .paused
         let commands = MPRemoteCommandCenter.shared()
@@ -229,9 +232,13 @@ import FileManagerCore
         commands.changePlaybackPositionCommand.isEnabled = player.duration > 0 && player.seekable
     }
 
-    /// Cover art for audio from the file's metadata, or a frame for video. Memory only.
+    private func clearArtwork() {
+        artworkTask?.cancel(); artworkTask = nil; artwork = nil
+    }
+    /// Artwork belongs to the opened source, not a reused pathname or an
+    /// expired private session. Cancel extraction and release it on retirement.
     private func loadArtwork(for player: PlaybackController) {
-        let id = player.file.entry.id
+        let id = player.file.id
         guard artwork?.id != id, let asset = player.asset, !player.streamed else { return }
         artwork = (id, nil)
         let kind = player.file.entry.kind
@@ -245,7 +252,11 @@ import FileManagerCore
             } else {
                 let generator = AVAssetImageGenerator(asset: asset); generator.appliesPreferredTrackTransform = true; generator.maximumSize = CGSize(width: 600, height: 600)
                 let duration = (try? await asset.load(.duration).seconds) ?? 0
-                if let frame = try? await generator.image(at: CMTime(seconds: duration.isFinite ? duration * 0.1 : 0, preferredTimescale: 600)).image { image = UIImage(cgImage: frame) }
+                let frame = try? await withTaskCancellationHandler {
+                    try Task.checkCancellation()
+                    return try await generator.image(at: CMTime(seconds: duration.isFinite ? duration * 0.1 : 0, preferredTimescale: 600)).image
+                } onCancel: { generator.cancelAllCGImageGeneration() }
+                if let frame { image = UIImage(cgImage: frame) }
             }
             guard let self, !Task.isCancelled, self.artwork?.id == id else { return }
             self.artworkTask = nil

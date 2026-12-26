@@ -6,13 +6,18 @@ import FileManagerCore
 @MainActor enum VideoStill {
     /// `asset`: the file as Apple's decoder has it open; nil where only VLC can read it. `maxSide` 0: full size.
     static func image(of file: OpenFile, asset: AVAsset?, at seconds: Double, maxSide: CGFloat = 0) async -> CGImage? {
-        guard seconds.isFinite else { return nil }
+        guard seconds.isFinite, !Task.isCancelled else { return nil }
         if let asset {
             let generator = AVAssetImageGenerator(asset: asset)
             generator.appliesPreferredTrackTransform = true
             generator.requestedTimeToleranceBefore = .zero; generator.requestedTimeToleranceAfter = .zero
             if maxSide > 0 { generator.maximumSize = CGSize(width: maxSide, height: maxSide) }
-            return try? await generator.image(at: CMTime(seconds: max(0, seconds), preferredTimescale: LoopTimeline.timescale)).image
+            return try? await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                let picture = try await generator.image(at: CMTime(seconds: max(0, seconds), preferredTimescale: LoopTimeline.timescale)).image
+                try Task.checkCancellation()
+                return picture
+            } onCancel: { generator.cancelAllCGImageGeneration() }
         }
         return await VLCStill(file: file, width: maxSide).image(at: seconds)
     }
@@ -33,8 +38,8 @@ import FileManagerCore
             let stream = EncryptedInputStream(reader: reader)
             self.stream = stream; media = VLCMedia(stream: stream)
         } else { media = file.url.flatMap { VLCMedia(url: $0) } }
-        guard let media, !Task.isCancelled else { return nil }
         defer { stream?.retire(); stream = nil; thumbnailer?.delegate = nil; thumbnailer = nil; relay = nil }
+        guard let media, !Task.isCancelled else { return nil }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<CGImage?, Never>) in
                 let relay = ThumbnailRelay { continuation.resume(returning: $0) }

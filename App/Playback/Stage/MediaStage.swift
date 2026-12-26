@@ -14,6 +14,9 @@ import FileManagerCore
 @MainActor final class MediaStage: ObservableObject {
     @Published var state = StageState()
     @Published var items: [UUID: MediaItem] = [:]
+    /// A closing animation may hold a private decoded picture/movie briefly.
+    /// Keep it reachable until teardown, including a lock during the fade.
+    private var retiring: [ObjectIdentifier: MediaItem] = [:]
     @Published var sleep: SleepTimer?
     /// A queued replacement may reuse its window UUID. Never attach the old timer
     /// to that different item or keep private media/readers alive for the timer.
@@ -159,8 +162,13 @@ import FileManagerCore
         items[id] = nil
         if gracefully {
             item.pause(); item.resumeWhenShown = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-                MainActor.assumeIsolated { if let self { self.teardown(item) } else { item.stop() } }
+            let key = ObjectIdentifier(item)
+            retiring[key] = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self, weak item] in
+                MainActor.assumeIsolated {
+                    guard let item else { return }
+                    if let self { self.finishRetiring(key) } else { item.stop() }
+                }
             }
         } else { teardown(item) }
         if items.isEmpty {
@@ -168,6 +176,15 @@ import FileManagerCore
             // What is opened after everything was closed is not what the timer was set for.
             if away == nil, sleep != nil { setSleep(nil) }
         }
+    }
+
+    private func finishRetiring(_ key: ObjectIdentifier) {
+        guard let item = retiring.removeValue(forKey: key) else { return }
+        teardown(item)
+    }
+    func finishRetiring(where matches: (ExplorerEntry) -> Bool = { _ in true }) {
+        let keys = retiring.compactMap { matches($0.value.file.entry) ? $0.key : nil }
+        for key in keys { finishRetiring(key) }
     }
 
     /// Something plays with sound.
@@ -178,6 +195,7 @@ import FileManagerCore
         spreads = [:]
         for item in Array(items.values) { close(item.id, gracefully: false) }
         if let away { self.away = nil; away.items.values.forEach(teardown) }
+        finishRetiring()
     }
 
     /// Only data a real open/preparing window can already read; no inventory scan to find
@@ -185,6 +203,7 @@ import FileManagerCore
     var openPrivateSourceIDs: Set<UUID> {
         var ids = Set(items.values.compactMap { $0.file.entry.vaultID })
         if let away { ids.formUnion(away.items.values.compactMap { $0.file.entry.vaultID }) }
+        ids.formUnion(retiring.values.compactMap { $0.file.entry.vaultID })
         if let id = prepared?.entry.vaultID { ids.insert(id) }
         ids.formUnion(queueReads.values.compactMap(\.vaultID))
         return ids
@@ -197,6 +216,7 @@ import FileManagerCore
         for (ticket, entry) in queueReads where retired(entry) { queueReads.removeValue(forKey: ticket) }
         if let prepared, retired(prepared.entry) { dropPrepared() }
         for item in Array(items.values) where retired(item.file.entry) { close(item.id, gracefully: false) }
+        finishRetiring(where: retired)
         guard var parked = away else { return }
         let removed = parked.items.values.filter { retired($0.file.entry) }
         guard !removed.isEmpty else { return }
@@ -208,7 +228,7 @@ import FileManagerCore
 
     func teardown(_ item: MediaItem) {
         if sleepEndItem === item { setSleep(nil) }
-        if prepared?.window == item.id { dropPrepared() }
+        if prepared?.window == item.id, items[item.id] == nil || items[item.id] === item { dropPrepared() }
         if items[item.id] == nil {
             synced.remove(item.id); offsets[item.id] = nil; replacing.remove(item.id)
             plans[item.id] = nil; history[item.id] = nil; shapeWatches[item.id] = nil; aspects[item.id] = nil
