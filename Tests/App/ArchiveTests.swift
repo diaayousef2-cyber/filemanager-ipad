@@ -53,6 +53,40 @@ final class ArchiveTests: XCTestCase {
         try ArchiveEngine.extract(url: input, destination: output)
         XCTAssertEqual(try Data(contentsOf: output.appendingPathComponent("Ordner/Übung.txt")).count, 240)
     }
+    @MainActor func testPrivateExtractionRejectsIncompletePublicationAndKeepsTheSourceArchive() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel.testing(root); await model.start(); try await model.openTestVault()
+        let bytes = zip([("one/two/three/four/five/six/note.txt", Data("keep".utf8))])
+        let original = try await model.vault.importData(bytes, name: "Work.zip", parent: nil)
+        // A perfectly ordinary ZIP: only the destination is too deep to represent every child.
+        var parent: UUID?
+        for _ in 0..<(Inventory.maximumDepth - 3) {
+            parent = try await model.vault.createFolder(name: "folder", parent: parent).id
+        }
+        let job = try XCTUnwrap(model.extract(AppModel.entry(original), into: .vaultFolder(parent)))
+        await job.finished()
+        let shown = try await model.vault.list(parent: parent)
+        XCTAssertTrue(shown.isEmpty, "An incomplete extraction must never stand as the finished Work folder")
+        XCTAssertNil(model.history.lastUndo(privateLibrary: true))
+        let session = try await model.vault.metadataSession()
+        let reader = try await model.vault.reader(for: original.id, session: session)
+        XCTAssertEqual(try reader.all(limit: 64 * 1024), bytes)
+        await model.vault.release(reader)
+        // The exact same input really does publish at a depth with room for the complete result.
+        let retry = try XCTUnwrap(model.extract(AppModel.entry(original), into: .vaultFolder(nil)))
+        await retry.finished()
+        var items = try await model.vault.list(parent: nil)
+        for name in ["Work", "one", "two", "three", "four", "five", "six"] {
+            let current = try XCTUnwrap(items.first { $0.name == name })
+            items = try await model.vault.list(parent: current.id)
+        }
+        let note = try XCTUnwrap(items.first { $0.name == "note.txt" })
+        let contents = try await model.vault.reader(for: note.id, session: session)
+        XCTAssertEqual(try contents.all(limit: 128), Data("keep".utf8))
+        await model.vault.release(contents)
+    }
+
     /// Minimal stored ZIP producer, independent of the extraction implementation.
     private func zip(_ entries: [(String, Data)]) -> Data {
         var body = Data(), central = Data()

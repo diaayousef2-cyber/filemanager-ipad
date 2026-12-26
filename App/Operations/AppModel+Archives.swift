@@ -94,16 +94,13 @@ extension AppModel {
                 guard let session else { throw FMError.locked }
                 var parent = entry.parentID
                 if case .vaultFolder(let chosen)? = target { parent = chosen }
-                var begun: UUID?
-                do {
-                    let made = try await self.importVaultFolder(folder, parent: parent, session: session, created: { begun = $0 })
-                    if let begun { ledger.add(.vaultAdded([begun])) }
-                    self.reveal(made, of: job)
-                } catch {
-                    // Half an archive is no use; the archive itself is still there.
-                    if let begun { await self.takeBack([begun], session: session) }
-                    throw error
-                }
+                // The decoder's result is only ready once every decoded file is in the vault.
+                // Strict import retires its own unfinished root; even an explicitly salvaged archive
+                // must not silently lose a second set of readable files during this final transfer.
+                let made = try await self.importVaultFolder(folder, parent: parent, session: session, strict: true)
+                guard let id = UUID(uuidString: made) else { throw FMError.invalidData }
+                ledger.add(.vaultAdded([id]))
+                self.reveal(made, of: job)
             } else if let path = entry.publicPath {
                 var parent = PublicStore.parent(of: path)
                 if case .publicFolder(let chosen)? = target { parent = chosen }
