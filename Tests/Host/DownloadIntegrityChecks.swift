@@ -1,5 +1,22 @@
 import Foundation
 
+/// Records actual writes to the persistent block store, not just the final contents.
+private final class TracedPlainStore: BlockStore, @unchecked Sendable {
+    let backing: PlainBlockStore
+    private let lock = NSLock()
+    private var written: [Int] = []
+    var writes: [Int] { lock.withLock { written } }
+    var publicIdentity: PublicFileIdentity? { backing.publicIdentity }
+    init(_ backing: PlainBlockStore) { self.backing = backing }
+    func write(block: Int, _ data: Data) throws {
+        try backing.write(block: block, data)
+        lock.withLock { written.append(block) }
+    }
+    func read(block: Int, length: Int) throws -> Data? { try backing.read(block: block, length: length) }
+    func synchronize() throws { try backing.synchronize() }
+    func close() { backing.close() }
+}
+
 /// Functional checks against the real HTTP transport and public file spool. The binary fixture
 /// is the opaque continuation of one known initialized track, not an owner's media or account.
 func integrityChecks() async throws {
@@ -49,6 +66,25 @@ func integrityChecks() async throws {
     do { _ = try await fetchFile(resumed.url, checkpoint: resumed, store: local, saved: snapshot); expect(false, "Mixed a sparse interior change") }
     catch { expect(error is FileChanged && snapshot.value?.blocks?.done == 2, "Interior change kept the old sparse map: \(error)") }
     expect(try local.read(block: 2, length: chunk) == late, "Changed input never overwrote retained bytes")
+    // The matching case also needs proof at the persistent-write boundary:
+    // complete retained blocks must be compared, never rewritten to "resume."
+    let partialURL = root.appendingPathComponent("partial.bin")
+    let existing = try PlainBlockStore(url: partialURL)
+    try existing.write(block: 0, Data(original.prefix(chunk)))
+    try existing.write(block: 2, Data(original[(chunk * 2)..<directSize]))
+    try existing.synchronize()
+    resumed.publicPayloadID = existing.publicIdentity
+    existing.close()
+    let traced = TracedPlainStore(try PlainBlockStore(url: partialURL, resuming: resumed))
+    let statsKey = UUID().uuidString
+    resumed.relink(Server.file(statsKey, directSize, seed: 71, "etag=none&modified=0"))
+    let (replayed, _) = try await fetchFile(resumed.url, checkpoint: resumed, store: traced)
+    if case .completed(let state) = replayed { expect(state.complete && traced.writes == [1], "Only the missing block touched storage: \(traced.writes)") }
+    else { expect(false, "Coherent matching sparse replay did not complete") }
+    let streamed = try await Server.stats(statsKey)
+    expect(streamed.bytes == Int64(directSize) && streamed.requests == 1 && streamed.ranges == ["-"], "One coherent source interval")
+    expect(try Data(contentsOf: partialURL) == original, "Persistent data is exactly the verified representation")
+
     let collector = PlayerCollector(state: .init(expected: 5), open: { _,_ in throw FMError.invalidData }, persist: { _ in }, report: { _ in })
     let response = await collector.receive(.init(frame:"local", event:"capacity"))
     expect(response.stop, "Over-capacity page player was stopped")

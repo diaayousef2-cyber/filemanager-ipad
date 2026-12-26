@@ -185,12 +185,15 @@ func centerChecks() async throws {
         try await bench.done(corrected)
         expect(bench.item(corrected)?.verified == "SHA-256" && bench.file("Downloads/corrected.bin") == Server.bytes(2 * mega, seed: 5), "Only a verified retry is published")
         let id = try XCTUnwrap(bench.center.enqueue(DownloadRequest(url: Server.file(key(), mega, "auth=basic&name=locked.bin"))))
-        try await bench.done(id); expect(bench.item(id)?.wantsLogin == true, "Asks for a password")
+        try await bench.done(id, 10); expect(bench.item(id)?.wantsLogin == true && bench.file("Downloads/locked.bin") == nil, "Asks for a password without publishing a file")
+        bench.center.signIn(DownloadLogin(user: "ann", password: "incorrect"), for: id)
+        try await bench.done(id, 10)
+        expect(bench.item(id)?.wantsLogin == true && bench.file("Downloads/locked.bin") == nil, "Wrong password returns to sign-in without publishing")
         bench.center.signIn(DownloadLogin(user: "ann", password: "se:cret"), for: id)
         expect(bench.secrets.count == 1, "Kept outside the record")
         await bench.center.writer.flush()
         if let record = try? String(contentsOf: bench.center.writer.folder(id).appendingPathComponent("record.json"), encoding: .utf8) { expect(!record.contains("se:cret"), "A password in an open file") }
-        try await bench.done(id); expect(bench.item(id)?.state == .completed && bench.secrets.count == 0, "Signed in, and forgotten afterwards")
+        try await bench.done(id, 10); expect(bench.item(id)?.state == .completed && bench.secrets.count == 0 && bench.file("Downloads/locked.bin") == Server.bytes(mega), "Signed in, exact bytes published, and credentials forgotten afterwards")
         // Looking first.
         let look = try await bench.center.probe(Server.file(key(), 5_000, "name=Größe.pdf&ctype=application/pdf&digest=right"), page: nil, session: nil, userAgent: nil)
         expect(look.name == "Größe.pdf" && look.size == 5_000 && look.resumable && look.checksum != nil && !look.isPage, "Looked: \(look)")

@@ -212,10 +212,19 @@ func savingChecks() async throws {
                && !DownloadPolicy.sameUnsigned(URL(string: "https://a.b/c?sig=1")!, URL(string: "https://a.b/d?sig=2")!), "Which part is the signature")
         // The same file: goes on in its row with what it has.
         let place3 = String(center.records[third]!.source.absoluteString.split(separator: "&")[0].split(separator: "=")[1])
-        let fresh = URL(string: link(place3, 90).absoluteString + "&expires=99")!, before = try await Server.stats(place3).bytes
+        let fresh = URL(string: link(place3, 90).absoluteString + "&expires=99")!, before = try await Server.stats(place3)
+        let retained = center.records[third]?.file?.done ?? 0
+        expect(retained >= Int64(BlockMap.size), "The stopped download really holds complete blocks")
         expect(center.enqueue(DownloadRequest(url: fresh, page: page)) == third && center.notice == nil, "The same row")
         try await bench.done(third); expect(bench.item(third)?.state == .completed, "Went on: \(String(describing: bench.item(third)))")
-        let bytes = try await Server.stats(place3).bytes - before; expect(bytes < Int64(size), "With the bytes it had: \(bytes)")
+        let after = try await Server.stats(place3)
+        // These addresses have no validator. One whole response is required to compare
+        // all saved blocks without mixing independent requests (not a sparse sample).
+        expect(after.bytes - before.bytes == Int64(size) && after.requests == before.requests + 1 && after.ranges.last == "-",
+               "One coherent unversioned response: \(after.bytes - before.bytes) bytes, \(after.requests - before.requests) requests, \(after.ranges)")
+        let path: String? = { if case .publicPath(let path)? = bench.item(third)?.location { return path }; return nil }()
+        expect(path.flatMap(bench.file) == Server.bytes(size, seed: 90) && bench.leftovers.allSatisfy { $0 != third.uuidString },
+               "Exact published replacement bytes and no staging leftovers")
     }
 
     await section("names") { bench in

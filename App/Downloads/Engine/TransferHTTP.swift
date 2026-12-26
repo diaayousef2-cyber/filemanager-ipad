@@ -287,11 +287,43 @@ final class TransferHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendable 
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        // Basic went out with the request already; Digest needs the server's question first.
-        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodHTTPDigest, challenge.previousFailureCount == 0,
-           let login = identity.login, let url = task.currentRequest?.url, let origin = identity.loginOrigin, HTTPPolicy.sameOrigin(origin, url) {
+        let space = challenge.protectionSpace
+        let method = space.authenticationMethod
+        guard method == NSURLAuthenticationMethodHTTPBasic || method == NSURLAuthenticationMethodHTTPDigest else {
+            // In particular, keep the platform's certificate and server trust verification.
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        let key = ObjectIdentifier(task)
+        guard let state = pending[key]?.state else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        // Basic credentials were already sent if explicitly supplied to this origin.
+        // Digest requires a server challenge; never use an origin's credentials for a proxy.
+        if !state.stopped, method == NSURLAuthenticationMethodHTTPDigest, !space.isProxy(), challenge.previousFailureCount == 0,
+           let login = identity.login, let url = task.currentRequest?.url, let origin = identity.loginOrigin,
+           HTTPPolicy.sameOrigin(origin, url), space.host.caseInsensitiveCompare(url.host ?? "") == .orderedSame,
+           space.protocol?.lowercased() == url.scheme?.lowercased(),
+           space.port == (url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)) {
+            state.heard = RateLimiter.clock()
             completionHandler(.useCredential, URLCredential(user: login.user, password: login.password, persistence: .forSession))
-        } else { completionHandler(.performDefaultHandling, nil) }
+            return
+        }
+        // Missing/rejected credentials are a refusal, not an unanswered connection.
+        // FoundationNetworking's default handler can leave a challenge pending when no
+        // credential is proposed. Resolve our continuation once and decline explicitly.
+        let status = space.isProxy() ? 407 : 401
+        let response = challenge.failureResponse as? HTTPURLResponse
+        // FoundationNetworking can emit the 401 response first and disregard the
+        // response-disposition cancellation; that path has already marked the state
+        // stopped. Still retire it here, without delivering the same headers twice.
+        if !state.stopped, let response, response.statusCode == status { _ = state.receive(.response(response)) }
+        let error = HTTPStatusError(status: status, retryAfter: response.flatMap(Self.retryAfter), wantsLogin: status == 401)
+        pending[key] = nil
+        state.stopped = true
+        state.continuation.resume(throwing: state.failure ?? error)
+        completionHandler(.cancelAuthenticationChallenge, nil)
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) {

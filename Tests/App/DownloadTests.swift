@@ -796,6 +796,30 @@ private final class DownloadSpoolProbe: TransferSpool, @unchecked Sendable {
         XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("Public/Downloads/packed.bin")), expectedFile(size, seed: 25))
     }
 
+    /// The local fixture requires valid HTTP Basic credentials. A denied challenge
+    /// must end the request as a real 401, rather than waiting or publishing its error page.
+    func testBasicAuthDenialIsTerminalAndCorrectLoginFetchesOnlyTheAuthorizedBody() async throws {
+        let url = URL(string: "\(server)/browser-platform/auth?run=\(UUID())")!
+        let deniedLogins: [DownloadLogin?] = [nil, .init(user: "user", password: "incorrect")]
+        for login in deniedLogins {
+            let http = TransferHTTP(identity: .init(cookies: [], context: DownloadContext(), login: login, loginOrigin: url))
+            defer { http.close() }
+            do {
+                _ = try await http.fetch(URLRequest(url: url), limit: 4_096)
+                XCTFail("A denied authentication challenge must not return a successful body")
+            } catch let error as HTTPStatusError {
+                XCTAssertEqual(error.status, 401)
+                XCTAssertTrue(error.wantsLogin)
+            }
+        }
+        let http = TransferHTTP(identity: .init(cookies: [], context: DownloadContext(), login: .init(user: "user", password: "secret"), loginOrigin: url))
+        defer { http.close() }
+        let (body, response) = try await http.fetch(URLRequest(url: url), limit: 4_096)
+        XCTAssertEqual(response.statusCode, 200)
+        XCTAssertTrue(String(decoding: body, as: UTF8.self).contains("Welcome"))
+        XCTAssertFalse(String(decoding: body, as: UTF8.self).contains("Unauthorized"))
+    }
+
     /// A download a page started goes back to WebKit when the server refuses the download engine
     /// (a 403, or a sign-in page instead of the file); its row gives way to WebKit's.
     func testRefusedPageDownloadsGoBackToWebKit() async throws {

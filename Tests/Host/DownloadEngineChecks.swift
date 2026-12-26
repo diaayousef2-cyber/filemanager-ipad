@@ -61,8 +61,18 @@ func engineChecks() async throws {
     _ = await whole("one slow connection", Server.file("\(key)slow", 16 * mega, "rate=8000000&slow=2&slowrate=30000"), size: 16 * mega, atMost: 20)
     _ = await whole("one silent connection", Server.file("\(key)stall", 16 * mega, "rate=8000000&stall=200000&stalls=2"), size: 16 * mega, atMost: 45)
     _ = await whole("sign-in", Server.file("\(key)auth", mega, "auth=basic"), size: mega, login: DownloadLogin(user: "ann", password: "se:cret"))
-    do { _ = try await fetchFile(Server.file("\(key)auth2", mega, "auth=basic")); expect(false, "Got a protected file without a password") }
-    catch { expect((error as? HTTPStatusError)?.wantsLogin == true, "Sign-in is asked for: \(error)") }
+    let deniedLogins: [DownloadLogin?] = [nil, .init(user: "ann", password: "incorrect")]
+    for (index, login) in deniedLogins.enumerated() {
+        let place = "\(key)auth-denial-\(index)", began = RateLimiter.clock(), store = MemoryStore()
+        do { _ = try await fetchFile(Server.file(place, mega, "auth=basic"), store: store, login: login); expect(false, "Got a protected file without valid credentials") }
+        catch {
+            let denied = error as? HTTPStatusError
+            expect(denied?.status == 401 && denied?.wantsLogin == true, "Sign-in is asked for: \(error)")
+        }
+        let refused = try await Server.stats(place)
+        expect(refused.bytes == 0 && store.content(mega).isEmpty && refused.requests == 1, "A refusal wrote no data and was not retried")
+        expect(RateLimiter.clock() - began < 10, "A 401 must not wait for transport timeouts")
+    }
 
     // Pages and playlists are not files.
     if case .page = try await fetchFile(Server.file("\(key)page", 9_000, "ctype=text/html"), media: true).0 {} else { expect(false, "A page was taken for media") }

@@ -8,7 +8,7 @@ on:
         description: Host checks to run
         type: choice
         default: all
-        options: [all, host-package, downloads, package, repeatmovie, browserjs, shieldjs, tooling]
+        options: [all, host-package, downloads, downloads-retry, package, repeatmovie, browserjs, shieldjs, tooling]
 permissions:
   contents: read
 concurrency:
@@ -36,6 +36,13 @@ jobs:
             all) python3 scripts/check.py --require-all ;;
             host-package) python3 scripts/check.py --require-all --only host,package ;;
             downloads) python3 Tests/Host/host_runner_tests.py && python3 scripts/host-swift-check.py --only downloads --jobs 3 --part-timeout 300 ;;
+            downloads-retry)
+              status=0
+              for part in saving center engine; do
+                python3 scripts/host-swift-check.py --only downloads --part "$part" --jobs 3 --part-timeout 300 || status=1
+              done
+              exit "$status"
+              ;;
             package|repeatmovie|browserjs|shieldjs|tooling) python3 scripts/check.py --require-all --only "$CHECK_SCOPE" ;;
             *) echo "Unknown host check scope" >&2; exit 2 ;;
           esac
