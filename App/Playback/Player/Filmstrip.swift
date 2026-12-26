@@ -7,12 +7,12 @@ import FileManagerCore
 @MainActor enum Filmstrip {
     /// `each` gets a picture's place and the picture, in no particular order. `asset` nil: only VLC reads the file.
     static func make(_ file: OpenFile, asset: AVAsset?, duration: Double, count: Int, side: CGFloat, each: (Int, UIImage) -> Void) async {
-        guard count > 0, duration.isFinite, duration > 0 else { return }
+        guard count > 0, duration.isFinite, duration > 0, !Task.isCancelled else { return }
         let times = (0..<count).map { duration * (Double($0) + 0.5) / Double(count) }
         guard let asset else {
             for (index, time) in times.enumerated() {
                 guard !Task.isCancelled else { return }
-                if let image = await VideoStill.image(of: file, asset: nil, at: time, maxSide: side) { each(index, UIImage(cgImage: image)) }
+                if let image = await VideoStill.image(of: file, asset: nil, at: time, maxSide: side), !Task.isCancelled { each(index, UIImage(cgImage: image)) }
             }
             return
         }
@@ -21,10 +21,15 @@ import FileManagerCore
         generator.maximumSize = CGSize(width: side, height: side)
         let slack = CMTime(seconds: max(0.05, duration / Double(count) / 2), preferredTimescale: 600)
         generator.requestedTimeToleranceBefore = slack; generator.requestedTimeToleranceAfter = slack
-        for (index, time) in times.enumerated() {
-            guard !Task.isCancelled else { return }
-            if let image = try? await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image { each(index, UIImage(cgImage: image)) }
-        }
+        // Abandoning a scrub/editor cancels the native decoder even while
+        // it seeks a distant key frame, and cannot publish another late image.
+        await withTaskCancellationHandler {
+            for (index, time) in times.enumerated() {
+                guard !Task.isCancelled else { return }
+                if let image = try? await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image,
+                   !Task.isCancelled { each(index, UIImage(cgImage: image)) }
+            }
+        } onCancel: { generator.cancelAllCGImageGeneration() }
     }
 }
 
@@ -47,8 +52,9 @@ import FileManagerCore
         }
     }
     func frame(at seconds: Double) -> UIImage? {
-        guard duration > 0, !frames.isEmpty else { return nil }
-        let index = min(Self.count - 1, max(0, Int(seconds / duration * Double(Self.count))))
+        guard duration > 0, seconds.isFinite, !frames.isEmpty else { return nil }
+        let ratio = min(1, max(0, seconds / duration))
+        let index = min(Self.count - 1, Int(ratio * Double(Self.count)))
         return frames[index] ?? frames[index - 1] ?? frames[index + 1]
     }
     deinit { task?.cancel() }

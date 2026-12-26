@@ -195,6 +195,17 @@ final class PlaybackPolicyTests: XCTestCase {
         XCTAssertEqual(SwipeSeek.moved(50, by: -500, width: 1000, duration: 60, rate: 0.1), 47, accuracy: 0.0001)
     }
 
+    func testEnormousForwardAndBackwardTimelineRejectsOverflowingTotal() throws {
+        let huge = Double(Int64.max) / Double(LoopTimeline.timescale) / 5
+        XCTAssertNil(LoopTimeline(start: 0, end: huge, back: 1...(huge - 1)))
+        let forward = try XCTUnwrap(LoopTimeline(start: 0, end: huge))
+        XCTAssertTrue(forward.total.isFinite)
+        for fraction in [0.99, 1, 1.01] {
+            let time = Double(Int64.max) / Double(LoopTimeline.timescale) * fraction
+            XCTAssertTrue(forward.media(at: time).isFinite)
+        }
+    }
+
     func testResumeBookAndSmartRules() throws {
         var book = ResumeBook(), now = Date()
         XCTAssertFalse(book.record(key: "a.mp4", name: "a", position: 30, duration: 3000, now: now))

@@ -87,6 +87,13 @@ public struct LoopTimeline: Equatable, Sendable {
         let span = quick ? Self.quickSpan : Self.span, most = quick ? Self.quickRepeats : Self.maxRepeats
         let round = b - a + (self.back.map { $0.upperBound - $0.lowerBound } ?? 0)
         repeats = min(most, max(2, Int((span / round).rounded(.up))))
+        // A malicious long-duration header can fit one pass (and its reverse)
+        // in Int64, yet overflow when repetitions and the intro are added.
+        // Reserve enough headroom for conversion to seconds and back, too.
+        let (body, repeatedOverflow) = roundTicks.multipliedReportingOverflow(by: Int64(repeats))
+        let (forwardEnd, introOverflow) = body.addingReportingOverflow(introTicks)
+        let (whole, tailOverflow) = forwardEnd.addingReportingOverflow(backTicks)
+        guard !repeatedOverflow, !introOverflow, !tailOverflow, whole < Int64.max - 4096 else { return nil }
     }
 
     static func ticks(_ seconds: Double) -> Int64 {
@@ -120,8 +127,8 @@ public struct LoopTimeline: Equatable, Sendable {
         guard time.isFinite else { return lead }
         // Integer modulo keeps every cut on the same tick, including the last
         // pass of a short loop late in a long recording.
-        guard time < Double(Int64.max) / Double(Self.timescale) else { return start }
-        let elapsed = elapsed(time)
+        guard let tick = Int64(exactly: (max(0, time) * Double(Self.timescale)).rounded()) else { return start }
+        let elapsed = tick - introTicks
         if elapsed < 0 { return Self.seconds(Self.ticks(end) + elapsed) }
         let phase = elapsed % roundTicks
         if let back, phase < backTicks { return max(start, Self.seconds(Self.ticks(back.upperBound) - phase) - Self.inside) }

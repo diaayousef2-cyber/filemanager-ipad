@@ -6,7 +6,7 @@ extension RepeatMovie {
     /// The clip as a plain MP4 and its length, or nil when it is one already or cannot be made into one
     /// (a codec the muxer does not know).
     public static func plainMovie(_ data: Data) -> (data: Data, duration: Double)? {
-        guard data.startIndex == 0, data.count <= byteLimit else { return nil }
+        guard data.startIndex == 0, data.count <= byteLimit, !Task.isCancelled else { return nil }
         let open: () throws -> MediaSampleSource
         if isTransportStream(data) { open = { TSSampleSource(DataByteSource(data)) } }
         else if isFragmented(data) { open = { FragmentSampleSource(DataByteSource(data)) } }
@@ -16,7 +16,7 @@ extension RepeatMovie {
               summary.length > 0, summary.length <= Int64(byteLimit), let reader = try? muxer.reader() else { return nil }
         var movie = Data(); movie.reserveCapacity(Int(summary.length))
         while true {
-            guard let piece = try? reader.read(1_048_576) else { return nil }
+            guard !Task.isCancelled, let piece = try? reader.read(1_048_576) else { return nil }
             if piece.isEmpty { break }
             movie.append(piece)
             guard movie.count <= Int(summary.length) else { return nil }
