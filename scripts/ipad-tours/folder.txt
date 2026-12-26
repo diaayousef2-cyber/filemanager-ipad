@@ -1,0 +1,5 @@
+# From My Files with test files in Pictures (status bar above the buttons: LiveContainer with the fix).
+tap:754,380 wait:0.6 shot                       # Pictures
+drag:600,700,600,560 wait:0.3 shot              # scrolling: the bar on top
+drag:600,700,600,420 wait:0.3 shot
+drag:600,700,600,300 wait:0.3 shot
