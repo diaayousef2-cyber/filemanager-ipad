@@ -14,6 +14,21 @@ import XCTest
         return try XCTUnwrap(result.cgImage)
     }
 
+    func testVirtualMovieRolloverCannotExceedAppWideStandbyLimit() {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel.testing(root)
+        let entry = ExplorerEntry(id: "clip", name: "clip.mp4", kind: .video, size: 1, modified: .distantPast)
+        let player = PlaybackController(file: OpenFile(entry: entry), state: .fresh, vault: model.vault)
+        player.vlc = player.makeVLCPlayer(start: nil, paused: true)
+        let before = PlaybackController.standbyCount
+        defer { player.stop(); PlaybackController.standbyCount = before }
+        PlaybackController.standbyCount = PlaybackController.standbyLimit
+        XCTAssertFalse(player.openStandby(at: 0))
+        XCTAssertTrue(player.standbys.isEmpty)
+        XCTAssertEqual(PlaybackController.standbyCount, PlaybackController.standbyLimit)
+    }
+
     func testChapterMarkersCoverLongRecordingAndRemainBounded() {
         let chapters = (0..<10_001).map { MediaChapter(start: Double($0), title: "") }
         let marks = PlaybackController.timelineMarks(chapters)

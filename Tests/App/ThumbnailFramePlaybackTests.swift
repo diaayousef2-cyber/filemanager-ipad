@@ -23,6 +23,18 @@ import XCTest
         XCTAssertTrue(frame.covered(by: [modal], in: window), "even the grace region pauses behind a full cover")
     }
 
+    func testAHiddenWindowIsNotPolledForScrollReentry() throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive })
+        let window = UIWindow(windowScene: scene), frame = FlipbookSurface(frame: CGRect(x: 10_000, y: 0, width: 60, height: 60))
+        window.rootViewController = UIViewController(); window.rootViewController?.view.addSubview(frame)
+        defer { frame.removeFromSuperview(); window.isHidden = true; window.rootViewController = nil }
+        window.isHidden = false
+        XCTAssertTrue(frame.visibleWindowForClock, "scroll content in a visible window still needs a re-entry check")
+        XCTAssertFalse(frame.nearViewport)
+        window.isHidden = true
+        XCTAssertFalse(frame.visibleWindowForClock, "a hidden window cannot restart a geometry timer")
+    }
+
     private func image(_ index: Int) throws -> CGImage {
         let ctx = try XCTUnwrap(SquareRenderer.context(width: 8, height: 8))
         ctx.setFillColor(UIColor(hue: CGFloat(index) / 16, saturation: 1, brightness: 1, alpha: 1).cgColor)
@@ -103,6 +115,29 @@ import XCTest
         }
         let didCancel = await cancelled.value
         XCTAssertTrue(didCancel)
+    }
+
+    func testStillStripCommitsEndOnlyAdjustmentsAndTheLastFingerPosition() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel.testing(root); await model.start()
+        try await WorkspaceDebugFixture.copyPreparedVideo(model.publicStore.fileURL("Projects/Poster.mp4"))
+        let entries = try await model.publicStore.list("Projects")
+        let entry = AppModel.entry(try XCTUnwrap(entries.first { $0.name == "Poster.mp4" }))
+        let framing = ThumbnailFraming(nil, video: true)
+        defer { framing.close(model) }
+        await framing.open(entry, model: model)
+        XCTAssertEqual(framing.phase, .ready)
+        let first = framing.duration * 0.65, final = framing.duration * 0.3
+        framing.drag(to: first, ended: true) // VoiceOver delivers no preceding drag change.
+        XCTAssertEqual(try XCTUnwrap(framing.choice?.start), first, accuracy: 0.0001)
+        let video = try XCTUnwrap(framing.video)
+        await video.playback.settle()
+        framing.drag(to: first * 0.5, ended: false)
+        framing.drag(to: final, ended: true)
+        XCTAssertEqual(try XCTUnwrap(framing.choice?.start), final, accuracy: 0.0001)
+        await video.playback.settle()
+        XCTAssertEqual(try XCTUnwrap(framing.choice?.start), final, accuracy: max(0.06, 2 / framing.frameRate))
     }
 
     func testEditorPlaysOnlyGeneratedFramesAndWithdrawsAnObsoleteSequence() async throws {

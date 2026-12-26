@@ -129,12 +129,16 @@ extension PlaybackController {
         let depth = standbyDepth(for: loop)
         // The one that just turned lets go first: never three decoders where two are enough.
         guard leaving == nil || depth > 1 else { return }
-        while standbys.count < depth, Self.standbyCount < Self.standbyLimit { openStandby(at: start) }
+        while standbys.count < depth {
+            guard openStandby(at: start) else { break }
+        }
     }
 
     /// Opens a silent player at `start`, paused on its first picture. Its local zero maps back to `start`.
-    func openStandby(at start: Double) {
-        guard let vlc, !stopped else { return }
+    @discardableResult func openStandby(at start: Double) -> Bool {
+        // All paths share the native/VLC budget, including the direct rollover
+        // of a continuous input near its virtual end in vlcTimeReport.
+        guard Self.standbyCount < Self.standbyLimit, let vlc, !stopped else { return false }
         let whole = start <= 0.001
         let player = makeVLCPlayer(start: whole ? nil : start, paused: true, movie: isShortVideoRepeat && whole ? repeated.movie : nil)
         if input(of: player).period != nil { player.timeChangeUpdateInterval = 0.05 }
@@ -148,6 +152,7 @@ extension PlaybackController {
             MainActor.assumeIsolated { if let self, let player { self.standbyFailed(player, overdue: true) } }
         }
         syncOwnLoop(vlc)
+        return true
     }
 
     /// One that failed or did not get ready in time is let go: after two in a row VLC turns by itself.

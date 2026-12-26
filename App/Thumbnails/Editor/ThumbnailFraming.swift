@@ -221,6 +221,12 @@ enum ThumbnailEdit {
             video.drag(to: seconds, exact: exact)
             return
         }
+        // VoiceOver may send only an end and the final touch may differ from
+        // the last drag sample. Release the actual endpoint on its decoded frame.
+        if kind == .still, finger != seconds {
+            still = seconds
+            video.drag(to: seconds, exact: true)
+        }
         finger = nil
         if kind == .live { slide(to: seconds); settleWindow(); replay() } else { rest(at: nil) }
     }

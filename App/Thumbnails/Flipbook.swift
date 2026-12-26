@@ -42,6 +42,8 @@ extension EnvironmentValues {
             center.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main, using: refresh),
             center.addObserver(forName: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil, queue: .main, using: refresh),
             center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main, using: refresh),
+            center.addObserver(forName: UIWindow.didBecomeVisibleNotification, object: nil, queue: .main, using: refresh),
+            center.addObserver(forName: UIWindow.didBecomeHiddenNotification, object: nil, queue: .main, using: refresh),
             center.addObserver(forName: UIScene.didActivateNotification, object: nil, queue: .main, using: refresh),
             center.addObserver(forName: UIScene.willDeactivateNotification, object: nil, queue: .main, using: refresh),
             center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main, using: refresh),
@@ -115,7 +117,9 @@ extension EnvironmentValues {
         visibilityQueued = false
         let now = CACurrentMediaTime()
         lastVisibilityCheck = now
-        let mounted = surfaces.allObjects.filter { $0.presentationVisible && $0.window != nil }
+        // A hidden/inactive window wakes via UIKit. Do not poll it at 5 Hz
+        // because some other scene happens to be active.
+        let mounted = surfaces.allObjects.filter(\.visibleWindowForClock)
         var modals: [ObjectIdentifier: [UIView]] = [:]
         let automatic = allowed, foreground = UIApplication.shared.applicationState == .active
         // Low Power/Reduce Motion suppress unsolicited animated posters. The owner's
@@ -123,7 +127,7 @@ extension EnvironmentValues {
         // transport action, still subject to the same window, cover and viewport rules.
         let next = mounted.filter { surface in
             guard automatic || (foreground && surface.userPlayback), surface.nearViewport,
-                  let window = surface.window, window.windowScene?.activationState != .background else { return false }
+                  let window = surface.window else { return false }
             let key = ObjectIdentifier(window)
             let covers: [UIView]
             if let cached = modals[key] { covers = cached }
@@ -227,11 +231,17 @@ final class FlipbookSurface: UIView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    /// UIKit notifies on scene activation and window visibility. Only scroll
+    /// clipping inside an active window needs the re-entry timer.
+    var visibleWindowForClock: Bool {
+        guard presentationVisible, let window, !window.isHidden else { return false }
+        return window.windowScene.map { $0.activationState == .foregroundActive } ?? true
+    }
+
     /// Respect every clipped ancestor, hidden navigation content, and window.
     /// Grace is confined to scroll view bounds; a hidden window is never eligible.
     var nearViewport: Bool {
-        guard presentationVisible, let window, !window.isHidden, window.alpha > 0.01, !bounds.isEmpty else { return false }
-        if let scene = window.windowScene, scene.activationState != .foregroundActive { return false }
+        guard visibleWindowForClock, let window, window.alpha > 0.01, !bounds.isEmpty else { return false }
         let rect = convert(bounds, to: window)
         guard !rect.isNull, !rect.isEmpty, rect.intersects(window.bounds.insetBy(dx: -100, dy: -100)) else { return false }
         var region = window.bounds.insetBy(dx: -100, dy: -100)
