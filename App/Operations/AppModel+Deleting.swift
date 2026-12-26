@@ -49,6 +49,11 @@ extension AppModel {
             }
             if useVault {
                 guard let session else { throw FMError.locked }
+                // Capture the immutable UI rows, not fresh actors' values after another window edits them.
+                let places = Dictionary(items.compactMap { row -> (UUID, VaultMoveLocation)? in
+                    guard let move = try? Self.namedMove(row, to: nil) else { return nil }
+                    return (move.id, move.expected)
+                }, uniquingKeysWith: { first, _ in first })
                 let expected = verifyRevision ? Dictionary(uniqueKeysWithValues: items.compactMap { entry -> (UUID, UUID)? in
                     guard let id = entry.vaultID, let storage = entry.storage else { return nil }; return (id, storage)
                 }) : [:]
@@ -62,7 +67,7 @@ extension AppModel {
                 let guards = keeping, observations = stamps
                 let _: [UUID] = try await self.eachChunk(items.compactMap(\.vaultID), job: job, name: Self.names(items)) { chunk in
                     do {
-                        try await self.vault.moveToTrash(chunk, expectedStorage: expected, keeping: guards, scanStamps: observations, session: session)
+                        try await self.vault.moveToTrash(chunk, expectedStorage: expected, expectedLocations: places, keeping: guards, scanStamps: observations, session: session)
                         moved.formUnion(chunk.map(\.uuidString)); trashIDs.append(contentsOf: chunk)
                         await self.retirePrivateOpenItems(Set(chunk), session: session)
                         return []
@@ -103,8 +108,11 @@ extension AppModel {
             let ledger = UndoLedger(self, "Restore")
             defer { ledger.record() }
             if privateMode {
+                let dates = Dictionary(items.compactMap { row -> (UUID, Date)? in
+                    guard let id = row.trashedID, let stamp = row.deleted else { return nil }; return (id, stamp)
+                }, uniquingKeysWith: { first, _ in first })
                 let _: [UUID] = try await self.eachChunk(items.compactMap(\.trashedID), job: job, name: Self.names(items, trashed: true), committed: { ledger.add(.vaultAdded($0)) }) {
-                    try await self.vault.restoreFromTrash($0, session: session).map(\.id)
+                    try await self.vault.restoreFromTrash($0, expectedDeleted: dates, session: session).map(\.id)
                 }
             } else {
                 for (index, item) in items.enumerated() {

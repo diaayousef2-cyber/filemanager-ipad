@@ -12,9 +12,17 @@ extension VaultStore {
         try inventory.directlyTrashed.count
     }
     public func moveToTrash(_ ids: [UUID], expectedStorage: [UUID: UUID] = [:],
-                            keeping: [UUID: (id: UUID, storage: UUID)] = [:],
+                            expectedLocations: [UUID: VaultMoveLocation]? = nil, keeping: [UUID: (id: UUID, storage: UUID)] = [:],
                             scanStamps: [UUID: DuplicateFileStamp] = [:], session token: UUID? = nil) throws {
         let state = try current(session: token), inventory = state.inventory
+        // Presented rows must still refer to the content and place the person selected. Validate before
+        // collapsing descendants or mutating the inventory. Direct internal callers can use stable IDs alone.
+        if let expectedLocations {
+            for id in ids {
+                guard let old = expectedLocations[id], let current = inventory[id], inventory.isVisible(id),
+                      VaultMoveLocation(current) == old else { throw FMError.conflict }
+            }
+        }
         // Check retained copies in the same actor transaction as the trash mutation.
         let requested = keeping.isEmpty ? Set<UUID>() : Set(ids)
         var checkedStorage: Set<UUID> = [], packageCache: [UUID?: Bool] = [:]
@@ -54,8 +62,14 @@ extension VaultStore {
     /// Puts items back in their original folder, or the top level when that folder is gone.
     /// A name taken in the meantime receives a numbered suffix.
     @discardableResult
-    public func restoreFromTrash(_ ids: [UUID], session token: UUID? = nil) throws -> [LibraryItem] {
+    public func restoreFromTrash(_ ids: [UUID], expectedDeleted: [UUID: Date]? = nil, session token: UUID? = nil) throws -> [LibraryItem] {
         let inventory = try current(session: token).inventory
+        // A row for a previous removal must not undo a newer removal of the same object.
+        if let expectedDeleted {
+            for id in ids {
+                guard let stamp = expectedDeleted[id], inventory[id]?.trashed == stamp else { throw FMError.conflict }
+            }
+        }
         // Folders restored in the same request receive their own children.
         let ordered = Set(ids).map { ($0, inventory.ancestors(of: $0).count) }.sorted { $0.1 < $1.1 }.map(\.0)
         var restored: [UUID: LibraryItem] = [:], order: [UUID] = [], names = NameClaims(inventory)
