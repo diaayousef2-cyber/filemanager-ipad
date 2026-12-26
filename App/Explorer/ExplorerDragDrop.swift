@@ -196,12 +196,20 @@ extension ExplorerCoordinator: UICollectionViewDragDelegate {
         parameters.backgroundColor = outline.backgroundColor; parameters.visiblePath = outline.visiblePath
         return parameters
     }
-    private func dragItem(_ entry: ExplorerEntry, travels: Bool = true, count: Int = 1) -> UIDragItem {
+    func dragItem(_ entry: ExplorerEntry, travels: Bool = true, count: Int = 1) -> UIDragItem {
         let provider = NSItemProvider()
-        if travels, entry.vaultID == nil, entry.trashedID == nil, let path = entry.publicPath, !path.isEmpty, let url = try? model.publicStore.fileURL(path) {
+        if travels, entry.vaultID == nil, entry.trashedID == nil, let path = entry.publicPath, !path.isEmpty, let expected = entry.publicIdentity {
             let type: UTType = entry.folder ? .folder : (UTType(filenameExtension: entry.ext) ?? .data)
+            let store = model.publicStore
+            // Files can replace the path while the finger is still down. Resolve the original only when the
+            // receiver asks, rather than looking up as many as 500 paths as the drag starts on the UI thread.
             provider.registerFileRepresentation(for: type, visibility: .all, openInPlace: false) { completion in
-                completion(url, false, nil); return nil
+                do {
+                    let url = try store.fileURL(path)
+                    guard PublicFileIdentity.read(url) == expected else { throw FMError.conflict }
+                    completion(url, false, nil)
+                } catch { completion(nil, false, error) }
+                return nil
             }
             provider.suggestedName = entry.name
         }
