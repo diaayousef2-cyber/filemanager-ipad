@@ -12,6 +12,7 @@ struct AlbumRow: Identifiable, Sendable {
     var id: PlaylistReference { ref }
     var playableEntry: ExplorerEntry {
         var entry = original
+        entry.albumRef = ref
         entry.albumTitle = style?.alias
         entry.albumBound = true
         entry.albumAlwaysLoop = style?.alwaysLoop

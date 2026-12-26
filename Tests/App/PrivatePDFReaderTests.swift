@@ -83,7 +83,13 @@ import XCTest
         XCTAssertEqual(native.document.pageCount, 2); XCTAssertNil(native.document.documentURL)
         let seekable = try await SeekablePrivatePDF.open(file), page = try await seekable.image(page: 2, pixels: 300)
         let painted = try color(page); XCTAssertGreaterThan(painted[2], 230)
+        let pictures = PDFPagePictures(file)
+        _ = try await pictures.picture(1); _ = try await pictures.picture(2)
+        XCTAssertNotNil(pictures.known(1))
         await vault.release(reader)
+        XCTAssertNil(pictures.known(1), "The page chooser retained a decrypted preview after reader revocation")
+        do { _ = try await pictures.picture(2); XCTFail("Page chooser served a revoked private preview") }
+        catch { XCTAssertEqual(error as? FMError, .locked) }
         do { _ = try await seekable.image(page: 2, pixels: 300); XCTFail("Revoked reader served a private page from RAM") }
         catch { XCTAssertEqual(error as? FMError, .locked) }
         let afterLock = await seekable.cachedBytes; XCTAssertEqual(afterLock, 0)

@@ -14,11 +14,23 @@ import SwiftUI
     private let made = NSCache<NSNumber, UIImage>()
     init(_ file: OpenFile) { self.file = file; made.totalCostLimit = 48 * 1_048_576 }
 
-    func known(_ page: Int) -> UIImage? { made.object(forKey: page as NSNumber) }
+    /// The overview can outlive its originating sheet during a lock or library change.
+    /// Use the same live-reader check on a RAM hit as on a newly rendered private page.
+    private func validateSource() throws {
+        guard let reader = file.reader else { return }
+        do { _ = try reader.read(offset: 0, count: 0) } // Checks revocation without reading the file.
+        catch { made.removeAllObjects(); throw error }
+    }
+    func known(_ page: Int) -> UIImage? {
+        guard let image = made.object(forKey: page as NSNumber) else { return nil }
+        do { try validateSource(); return image } catch { return nil }
+    }
     /// A page that has left the screen again is skipped.
     func picture(_ page: Int) async throws -> UIImage {
-        if let image = known(page) { return image }
+        try Task.checkCancellation(); try validateSource()
+        if let image = made.object(forKey: page as NSNumber) { return image }
         let image = UIImage(cgImage: try await document().thumbnail(page: page, edge: Self.edge))
+        try Task.checkCancellation(); try validateSource()
         made.setObject(image, forKey: page as NSNumber, cost: (image.cgImage?.bytesPerRow ?? 0) * (image.cgImage?.height ?? 0))
         return image
     }

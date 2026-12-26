@@ -40,6 +40,15 @@ import FileManagerCore
 
     func start() { if (entries.isEmpty || loading), failure == nil { read() } }
     func retry() { read() }
+    /// A second window can change this setting while the picker is open. Remove the
+    /// old rows at once; on hide, leave a now-hidden branch rather than revealing its contents.
+    func hiddenPreferenceChanged() {
+        guard !isPrivate else { return }
+        if !model.showHiddenFiles, let hidden = folders.firstIndex(where: { $0.name.hasPrefix(".") }) {
+            folders.removeSubrange(hidden...)
+        }
+        read(replacing: true)
+    }
     /// -1 is the top of the library.
     func go(to index: Int) {
         guard index >= -1, index < folders.count - 1 else { return }
@@ -69,12 +78,12 @@ import FileManagerCore
         work?.cancel(); loading = true; failure = nil; acquiring = true
         if replacing { items = []; entries = []; truncated = false }
         let folder = folders.last, text = searching ? trimmed : "", kinds = mode.searchKinds, vault = model.vault, store = model.publicStore
-        let session = scope.privateSession, isPrivate = isPrivate
+        let session = scope.privateSession, isPrivate = isPrivate, hidden = model.showHiddenFiles
         work = Task {
             do {
                 if debounced { try await Task.sleep(for: .milliseconds(180)) }
                 guard valid else { throw FMError.locked }
-                let (found, more) = isPrivate ? try await Self.privateRows(folder, text, kinds, vault, session) : try await Self.publicRows(folder, text, kinds, store)
+                let (found, more) = isPrivate ? try await Self.privateRows(folder, text, kinds, vault, session) : try await Self.publicRows(folder, text, kinds, store, hidden: hidden)
                 try Task.checkCancellation()
                 guard valid else { throw FMError.locked }
                 acquiring = false; entries = found; truncated = more
@@ -115,9 +124,9 @@ import FileManagerCore
         let found = try await vault.search(text, limit: limit + 1, kinds: kinds), kept = Array(found.prefix(limit)), places = try await vault.locations(for: kept.map(\.id))
         return (try rows(kept) { item in var entry = AppModel.entry(item); entry.location = places[item.id]; return entry }, found.count > limit)
     }
-    private nonisolated static func publicRows(_ folder: ExplorerEntry?, _ text: String, _ kinds: Set<FileKind>?, _ store: PublicStore) async throws -> ([ExplorerEntry], Bool) {
-        if text.isEmpty { return (try rows(await store.list(folder?.publicPath ?? "")) { AppModel.entry($0) }, false) }
-        let found = try await store.search(text, limit: limit + 1, kinds: kinds)
+    private nonisolated static func publicRows(_ folder: ExplorerEntry?, _ text: String, _ kinds: Set<FileKind>?, _ store: PublicStore, hidden: Bool) async throws -> ([ExplorerEntry], Bool) {
+        if text.isEmpty { return (try rows(await store.list(folder?.publicPath ?? "", hidden: hidden)) { AppModel.entry($0) }, false) }
+        let found = try await store.search(text, limit: limit + 1, kinds: kinds, hidden: hidden)
         return (try rows(Array(found.prefix(limit))) { item in var entry = AppModel.entry(item); entry.location = PublicStore.parent(of: item.path); return entry }, found.count > limit)
     }
     private nonisolated static func rows<Item>(_ items: [Item], _ make: (Item) -> ExplorerEntry) throws -> [ExplorerEntry] {

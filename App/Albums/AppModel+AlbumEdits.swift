@@ -111,7 +111,18 @@ extension AppModel {
             notice = entries.contains { $0.vaultID == nil } && inVault ? "Only files of the private library can be in its albums. The others were left out."
                 : "Some originals moved or could not be verified. Refresh their folder before adding them."
         }
+        // Add, New Album with Item and the player's Add action should preserve the
+        // same per-member presentation as a drag between albums. An alternate
+        // picture is not part of the underlying playable file. Read the source
+        // styles once per selected album, not once per member of a large selection.
+        let sources = Set(pairs.compactMap { $0.1.presentationAlbumID })
+        let styles = sources.isEmpty ? [:] : Dictionary(uniqueKeysWithValues: playlists.lazy
+            .filter { sources.contains($0.id) }.map { ($0.id, AlbumStyleIndex($0)) })
         let presentation = pairs.compactMap { ref, item -> AlbumShortcutStyle? in
+            if let source = item.presentationAlbumID, var stored = styles[source]?.style(for: item.albumRef ?? ref) {
+                stored.source = ref
+                return stored
+            }
             let loop = item.albumBound ? item.albumAlwaysLoop : item.annotation?.alwaysLoop
             guard item.albumTitle != nil || item.thumbnailIdentity != nil || loop != nil else { return nil }
             var style = AlbumShortcutStyle(source: ref, alias: item.albumTitle, thumbnail: item.thumbnailIdentity == nil ? nil : item.thumbnail)

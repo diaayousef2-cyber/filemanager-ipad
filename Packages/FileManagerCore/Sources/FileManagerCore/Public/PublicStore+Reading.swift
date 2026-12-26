@@ -76,22 +76,27 @@ extension PublicStore {
         return entry
     }
     /// The visible subfolders of a folder, for the destination picker, with their colors.
-    public nonisolated func folders(in path: String) async throws -> [PublicFolder] {
+    public nonisolated func folders(in path: String, hidden: Bool = false) async throws -> [PublicFolder] {
         let directory = try folderURL(path)
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
-        let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+        let urls = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys), options: hidden ? [] : [.skipsHiddenFiles])
         var result: [PublicFolder] = []
-        for url in urls {
-            guard let v = try? url.resourceValues(forKeys: Set(keys)), v.isDirectory == true, v.isSymbolicLink != true else { continue }
-            let path = Self.join(path, url.lastPathComponent)
-            if (try? PathPolicy.existing(path)) != nil { result.append(PublicFolder(path: path, name: url.lastPathComponent, folderTone: ItemAttributes.annotation(at: url.path)?.folderTone)) }
+        for (i, url) in urls.enumerated() {
+            if i & 255 == 0 { try Task.checkCancellation() }
+            let name = url.lastPathComponent
+            guard hidden || !name.hasPrefix("."), let v = try? url.resourceValues(forKeys: keys), v.isDirectory == true, v.isSymbolicLink != true,
+                  !name.hasPrefix(".FileManager-") || !VaultStore.isManagedStage(url) else { continue }
+            let path = Self.join(path, name)
+            if (try? PathPolicy.existing(path)) != nil { result.append(PublicFolder(path: path, name: name, folderTone: ItemAttributes.annotation(at: url.path)?.folderTone)) }
         }
         return result.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
-    /// The visible names in a folder, nothing else read.
-    public nonisolated func names(in folder: String) async throws -> [String] {
+    /// No file attributes are read. A name-collision preview must reserve *every* sibling
+    /// (including hidden/staging names), even though those names aren't presented as files.
+    public nonisolated func names(in folder: String, includingHidden: Bool = false) async throws -> [String] {
         let directory = try folderURL(folder)
-        return try FileManager.default.contentsOfDirectory(atPath: directory.path).filter { !$0.hasPrefix(".") }
+        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        return includingHidden ? names : names.filter { !$0.hasPrefix(".") }
     }
     /// The names among `names` already used in `folder`, compared like the file system does,
     /// each with the name the existing item really has (its letter case may differ).
@@ -167,10 +172,10 @@ extension PublicStore {
         return try walk(root: folder, files: true, folders: true, limit: limit, kinds: kinds, hidden: hidden, annotationQuery: matcher, nameFilter: matcher.matches)
     }
     /// Folders whose names contain the query, for the destination picker.
-    public nonisolated func searchFolders(_ query: String, limit: Int = 300) async throws -> [PublicFolder] {
+    public nonisolated func searchFolders(_ query: String, limit: Int = 300, hidden: Bool = false) async throws -> [PublicFolder] {
         let matcher = TextMatcher(query)
         guard !matcher.isEmpty, limit > 0 else { return [] }
-        return try walk(root: "", files: false, folders: true, limit: limit, nameFilter: matcher.matches)
+        return try walk(root: "", files: false, folders: true, limit: limit, hidden: hidden, details: false, nameFilter: matcher.matches)
             .map { PublicFolder(path: $0.path, name: $0.name, folderTone: ItemAttributes.annotation(at: root.appendingPathComponent($0.path).path)?.folderTone) }
     }
     /// Shared enumerator: skips hidden names and links, and reads metadata only for candidates.
@@ -210,7 +215,7 @@ extension PublicStore {
                 if wantFolders, matches {
                     result.append(PublicEntry(path: path, name: name, folder: true, size: 0, modified: attributes[.modificationDate] as? Date ?? .distantPast,
                                               anchor: !path.contains("/") && Self.isAnchor(name), created: attributes[.creationDate] as? Date,
-                                              childCount: Self.visibleChildren(url, identity: PublicFileIdentity(attributes: attributes), modified: attributes[.modificationDate] as? Date),
+                                              childCount: details ? Self.visibleChildren(url, identity: PublicFileIdentity(attributes: attributes), modified: attributes[.modificationDate] as? Date) : nil,
                                               identity: PublicFileIdentity(attributes: attributes), annotation: annotation))
                     if result.count >= limit { break }
                 }

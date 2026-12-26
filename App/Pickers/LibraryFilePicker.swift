@@ -70,19 +70,26 @@ private struct PickerPanel: View {
             .searchScopes($listing.everywhere) { Text("This Folder").tag(false); Text("Everywhere").tag(true) }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { view }
-                DefaultToolbarItem(kind: .search, placement: .topBarTrailing)
+                DefaultToolbarItem(kind: .search, placement: .topBarLeading)
             }
         }
         .opacity(listing.valid ? 1 : 0)
         .onAppear { listing.start() }
         .onDisappear { listing.stop() }
+        .onChange(of: model.showHiddenFiles) { _, shown in
+            if !shown, !listing.isPrivate {
+                selected.removeAll { $0.publicPath?.split(separator: "/").contains(where: { $0.hasPrefix(".") }) == true }
+                ids = Set(selected.map(\.id))
+            }
+            listing.hiddenPreferenceChanged()
+        }
         // Another library, or none: nothing of this one stays on screen.
         .onChange(of: listing.valid) { _, valid in if !valid { dismiss() } }
     }
     private var confirm: PanelAction? {
         if let chooseCurrentFolder {
-            return PanelAction("Choose Here", enabled: listing.failure == nil && listing.folders.last.map(selectable) ?? true, id: prefix + ".files.here") {
-                guard listing.valid else { return }
+            return PanelAction("Choose Here", enabled: listing.valid && !listing.loading && !listing.searching && listing.failure == nil && (listing.folders.last.map(selectable) ?? true), id: prefix + ".files.here") {
+                guard listing.valid, !listing.loading, !listing.searching, listing.failure == nil, listing.folders.last.map(selectable) ?? true else { return }
                 chooseCurrentFolder(listing.folders.last); dismiss()
             }
         }

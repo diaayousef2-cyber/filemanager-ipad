@@ -28,6 +28,18 @@ struct ArchiveView: View {
             }
             self.files = files; self.bytes = bytes
         }
+        /// A 200k-member archive can outlive several successive searches. Stop old
+        /// scans cooperatively and retain only integer positions, not path copies.
+        nonisolated static func matches(_ members: [ArchiveMember], _ query: String) throws -> [Int] {
+            let matcher = TextMatcher(query)
+            guard !matcher.isEmpty else { return [] }
+            var matches: [Int] = []
+            for index in members.indices {
+                if index & 255 == 0 { try Task.checkCancellation() }
+                if matcher.matches(members[index].path) { matches.append(index) }
+            }
+            return matches
+        }
     }
 }
 
@@ -36,7 +48,8 @@ private struct ArchiveList: View {
     let file: OpenFile
     let contents: ArchiveView.Contents
     @State private var query = ""
-    @State private var found: [Int]?
+    @State private var result: (query: String, positions: [Int])?
+    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     @State private var started = false
     var body: some View {
         let members = contents.members ?? []
@@ -67,7 +80,8 @@ private struct ArchiveList: View {
             .disabled(started).accessibilityIdentifier("archive.salvage")
     }
     private func list(_ members: [ArchiveMember]) -> some View {
-        CardList(tint: Design.color(.archive)) {
+        let found = result.flatMap { $0.query == term ? $0.positions : nil }
+        return CardList(tint: Design.color(.archive)) {
             Section {
                 VStack(spacing: Design.Space.m) {
                     // It opens as the files come out.
@@ -93,15 +107,18 @@ private struct ArchiveList: View {
             }
             .listRowBackground(Color.clear)
             if !members.isEmpty {
-                Section(found.map { $0.count == 1 ? "1 found" : $0.count.formatted() + " found" } ?? Format.count(members.count, "item")) {
-                    if let found { ForEach(found, id: \.self) { row(members[$0]) } } else { ForEach(members.indices, id: \.self) { row(members[$0]) } }
+                Section(found.map { $0.count == 1 ? "1 found" : $0.count.formatted() + " found" } ?? (term.isEmpty ? Format.count(members.count, "item") : "Search results")) {
+                    if term.isEmpty { ForEach(members.indices, id: \.self) { row(members[$0]) } }
+                    else if let found {
+                        if found.isEmpty { NoResults(query: term) }
+                        else { ForEach(found, id: \.self) { row(members[$0]) } }
+                    } else { ProgressView("Searching…") }
                 }
             }
         }
         .readableColumn()
-        .overlay { if found?.isEmpty == true { NoResults(query: query) } }
         .searchable(text: $query, prompt: "Find in this archive").searchBeforeDone()
-        .task(id: query) { await search() }
+        .task(id: term) { await search() }
     }
     private var summary: String {
         guard contents.members != nil else { return "What is inside shows after extracting. Archives of this kind have to be read from front to back." }
@@ -112,13 +129,12 @@ private struct ArchiveList: View {
         return RowLabel(member.name, detail: folder.isEmpty ? nil : folder, symbol: kind.symbol, tint: Design.color(kind), filled: false, value: member.folder ? nil : member.size.map { Format.bytes($0) })
     }
     private func search() async {
-        let text = query, members = contents.members ?? []
-        guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { found = nil; return }
+        let text = term, members = contents.members ?? []
+        guard !text.isEmpty else { result = nil; return }
         do {
             try await Task.sleep(for: .milliseconds(150))
-            let matcher = TextMatcher(text)
-            let hits = try await BackgroundWork.run { members.indices.filter { matcher.matches(members[$0].path) } }
-            if !Task.isCancelled { found = hits }
-        } catch {}
+            let hits = try await BackgroundWork.run { try ArchiveView.Contents.matches(members, text) }
+            if !Task.isCancelled, term == text { result = (text, hits) }
+        } catch { /* This search was superseded. */ }
     }
 }

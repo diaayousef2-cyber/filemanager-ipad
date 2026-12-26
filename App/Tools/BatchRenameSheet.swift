@@ -152,7 +152,7 @@ struct BatchRenameSheet: View {
                 try Task.checkCancellation()
                 let selected = renamed[key] ?? []
                 if let path = item.publicPath {
-                    let names = try await model.publicStore.names(in: PublicStore.parent(of: path))
+                    let names = try await model.publicStore.names(in: PublicStore.parent(of: path), includingHidden: true)
                     result[key] = try await BackgroundWork.run {
                         var others = Set<String>()
                         for (index, name) in names.enumerated() {

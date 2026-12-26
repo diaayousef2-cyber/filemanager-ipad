@@ -77,8 +77,7 @@ struct AlbumSource: ListingSource {
             // The explorer sorts; here the album's own order counts.
             var plain = open.display; plain.order = .manual; open.appearance = plain
             for item in try AlbumRow.build(album: open, sources: sources, matches: found) {
-                var entry = item.playableEntry
-                entry.albumRef = item.ref
+                let entry = item.playableEntry
                 rows.entries.append(entry)
                 if let image = item.image, image.id != entry.id { rows.artwork[entry.id] = image }
             }

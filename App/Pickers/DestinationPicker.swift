@@ -31,6 +31,7 @@ struct DestinationPicker: View {
         _tree = StateObject(wrappedValue: FolderTree(model: model))
     }
     private var trimmed: String { query.trimmingCharacters(in: .whitespaces) }
+    private struct SearchRequest: Equatable { let text: String; let hidden: Bool }
 
     var body: some View {
         PanelSheet(title, size: .standard, close: .cancel, confirm: PanelAction(confirmTitle, enabled: canConfirm, id: "destination.confirm", action: confirm)) {
@@ -52,7 +53,12 @@ struct DestinationPicker: View {
             .message("New Folder", $problem)
         }
         .task { await tree.load("") }
-        .task(id: trimmed) {
+        .onChange(of: model.showHiddenFiles) { _, _ in
+            if let item = selected, !tree.isShown(item.id) { selected = nil }
+            results = []; searched = ""
+            Task { await tree.refreshPublicVisibility() }
+        }
+        .task(id: SearchRequest(text: trimmed, hidden: model.showHiddenFiles)) {
             let text = trimmed
             guard !text.isEmpty else { results = []; searched = ""; return }
             do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
@@ -68,7 +74,7 @@ struct DestinationPicker: View {
     private var folders: some View {
         CardList {
             if trimmed.isEmpty {
-                let recent = model.recentDestinations.filter { $0.privateLibrary == model.inVault }
+                let recent = model.recentDestinations.filter { $0.privateLibrary == model.inVault && tree.isShown($0.folder.id) }
                 if !recent.isEmpty {
                     Section("Recent") { ForEach(recent) { place in FolderRow(place.folder, title: name(of: place.folder), symbol: symbol(place.folder), blocked: tree.isInside(place.folder.id, blockedIDs), chosen: isChosen(place.folder)) { choose(place.folder) } } }
                 }
@@ -160,7 +166,7 @@ struct DestinationPicker: View {
         }
     }
     private var canConfirm: Bool {
-        guard let selected, !tree.isInside(selected.id, blockedIDs) else { return false }
+        guard let selected, tree.isShown(selected.id), !tree.isInside(selected.id, blockedIDs) else { return false }
         // Moving items into the folder they are already in changes nothing.
         if mode == .move { return !request.items.allSatisfy { AppModel.isDirectChild($0, of: selected.target) } }
         return true

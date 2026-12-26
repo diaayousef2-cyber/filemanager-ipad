@@ -19,6 +19,7 @@ struct PickerFolder: Identifiable, Hashable, Sendable {
     @Published private(set) var children: [String: [PickerFolder]] = [:]
     @Published var expanded: Set<String> = [""]
     @Published private(set) var loading: Set<String> = []
+    private var publicRevision = UUID()
     /// Private folders by parent, and each folder's parent, read once.
     private var vaultChildren: [String: [PickerFolder]]?
     private(set) var vaultParents: [String: String] = [:]
@@ -44,11 +45,31 @@ struct PickerFolder: Identifiable, Hashable, Sendable {
     /// The Public folder's row inside the private library.
     var publicRoot: PickerFolder { PickerFolder(id: Self.publicPrefix, name: "Public", target: .publicFolder("")) }
 
+    func isShown(_ id: String) -> Bool {
+        model.showHiddenFiles || publicPath(id)?.split(separator: "/").contains(where: { $0.hasPrefix(".") }) != true
+    }
+    /// Only already-expanded public branches need to be reread. Older in-flight
+    /// reads must not put hidden children back or clear a newer loading indicator.
+    func refreshPublicVisibility() async {
+        publicRevision = UUID()
+        let revision = publicRevision
+        children = children.filter { publicPath($0.key) == nil }
+        loading = loading.filter { publicPath($0) == nil }
+        expanded = expanded.filter(isShown)
+        for id in expanded.filter({ publicPath($0) != nil }) {
+            guard !Task.isCancelled, current, revision == publicRevision else { return }
+            await load(id)
+        }
+    }
+
     func load(_ id: String) async {
-        guard current, children[id] == nil, !loading.contains(id) else { return }
-        loading.insert(id); defer { loading.remove(id) }
+        guard current, isShown(id), children[id] == nil, !loading.contains(id) else { return }
+        let revision = publicPath(id) == nil ? nil : publicRevision
+        loading.insert(id); defer { if revision == nil || revision == publicRevision { loading.remove(id) } }
         if let path = publicPath(id) {
-            guard let folders = try? await model.publicStore.folders(in: path), current, !Task.isCancelled else { return }
+            let hidden = model.showHiddenFiles
+            guard let folders = try? await model.publicStore.folders(in: path, hidden: hidden), current,
+                  revision == publicRevision, hidden == model.showHiddenFiles, !Task.isCancelled else { return }
             children[id] = folders.map { PickerFolder(id: publicID($0.path), name: $0.name, target: .publicFolder($0.path), tone: $0.folderTone) }
         } else {
             if vaultChildren == nil { await loadVault() }
@@ -78,7 +99,7 @@ struct PickerFolder: Identifiable, Hashable, Sendable {
     /// Folders whose names contain `text`.
     func search(_ text: String) async -> [PickerFolder] {
         guard current else { return [] }
-        let folders = (try? await model.publicStore.searchFolders(text)) ?? []
+        let folders = (try? await model.publicStore.searchFolders(text, hidden: model.showHiddenFiles)) ?? []
         guard current else { return [] }
         let publicResults = folders.map { folder in
             PickerFolder(id: publicID(folder.path), name: folder.name, target: .publicFolder(folder.path),

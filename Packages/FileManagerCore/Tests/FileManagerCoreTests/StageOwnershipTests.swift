@@ -49,6 +49,16 @@ final class StageOwnershipTests: XCTestCase {
         XCTAssertFalse(names.contains(stage.lastPathComponent))
         let hits = try await store.search("needle", hidden: true).map(\.path)
         XCTAssertEqual(hits.sorted(), owners.map { $0.lastPathComponent + "/needle.txt" }.sorted())
+        // Hidden owner folders are valid destinations, but a live journal/staging directory never is.
+        let listed = try await store.folders(in: "", hidden: true).map(\.name)
+        let found = try await store.searchFolders(".FileManager-backup-", hidden: true).map(\.name)
+        let ordinary = try await store.folders(in: "").map(\.name)
+        XCTAssertFalse(listed.contains(stage.lastPathComponent))
+        XCTAssertEqual(Set(found), Set(owners.map(\.lastPathComponent)))
+        XCTAssertTrue(owners.allSatisfy { listed.contains($0.lastPathComponent) && !ordinary.contains($0.lastPathComponent) })
+        // Collision reservation (unlike display) includes every name, without touching the files.
+        let reserved = try await store.names(in: "", includingHidden: true)
+        XCTAssertTrue(reserved.contains(stage.lastPathComponent)); XCTAssertTrue(owners.allSatisfy { reserved.contains($0.lastPathComponent) })
     }
 
     func testCancelledStageDoesNotDeleteReplacementAtOriginalName() throws {

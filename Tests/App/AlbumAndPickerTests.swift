@@ -3,6 +3,65 @@ import FileManagerCore
 @testable import FileManager
 
 @MainActor final class AlbumAndPickerTests: XCTestCase {
+    func testHiddenPreferenceReachesPickerBrowseSearchAndDestinationTree() async throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let model = AppModel.testing(root); await model.start()
+        let old = model.showHiddenFiles; defer { model.showHiddenFiles = old }
+        model.showHiddenFiles = false
+        let dir = try model.publicStore.fileURL("Projects/.HiddenNeedle")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+        try Data([7]).write(to: dir.appendingPathComponent("Needle.txt"))
+        let picker = LibraryListing(model: model, mode: .multiple, isPrivate: false)
+        defer { picker.stop() }
+        picker.start(); try await untilLoaded(picker)
+        picker.enter(try XCTUnwrap(picker.items.first { $0.name == "Projects" })); try await untilLoaded(picker)
+        XCTAssertFalse(picker.items.contains { $0.name == ".HiddenNeedle" })
+        let tree = FolderTree(model: model)
+        tree.expanded.insert("Projects"); await tree.load("Projects")
+        XCTAssertFalse(try XCTUnwrap(tree.children["Projects"]).contains { $0.name == ".HiddenNeedle" })
+        model.showHiddenFiles = true
+        picker.hiddenPreferenceChanged(); try await untilLoaded(picker)
+        await tree.refreshPublicVisibility()
+        XCTAssertTrue(try XCTUnwrap(tree.children["Projects"]).contains { $0.name == ".HiddenNeedle" })
+        let matches = await tree.search("Needle"); XCTAssertEqual(matches.map(\.id), ["Projects/.HiddenNeedle"])
+        picker.enter(try XCTUnwrap(picker.items.first { $0.name == ".HiddenNeedle" })); try await untilLoaded(picker)
+        XCTAssertEqual(picker.items.map(\.name), ["Needle.txt"])
+        picker.everywhere = true; picker.query = "Needle"; try await untilLoaded(picker)
+        XCTAssertEqual(Set(picker.items.map(\.name)), [".HiddenNeedle", "Needle.txt"])
+        model.showHiddenFiles = false
+        picker.hiddenPreferenceChanged(); try await untilLoaded(picker)
+        await tree.refreshPublicVisibility()
+        XCTAssertEqual(picker.folders.last?.name, "Projects"); XCTAssertTrue(picker.items.isEmpty)
+        XCTAssertFalse(tree.isShown("Projects/.HiddenNeedle")); XCTAssertTrue(tree.isShown("Projects"))
+    }
+
+    func testAddFromAlbumOrItsPlayerCopiesIndependentArtworkWithoutChangingOriginal() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel.testing(root); await model.start()
+        _ = try await model.publicStore.save(Data([1]), named: "clip.mp4", in: "Projects")
+        _ = try await model.publicStore.save(Data([2]), named: "poster.jpg", in: "Projects")
+        let files = try await model.publicStore.list("Projects").map(AppModel.entry)
+        let clip = try XCTUnwrap(files.first { $0.name == "clip.mp4" }), photo = try XCTUnwrap(files.first { $0.name == "poster.jpg" })
+        let ref = try XCTUnwrap(model.albumReference(clip)), picture = try XCTUnwrap(model.albumReference(photo))
+        let source = try XCTUnwrap(model.createAlbum("One", parent: nil, adding: [clip]))
+        let destination = try XCTUnwrap(model.createAlbum("Two", parent: nil))
+        model.styleAlbumItem(ref, in: source) { $0.alias = "My clip"; $0.artwork = AlbumCover(source: picture) }
+        let first = try XCTUnwrap(model.playlists.first { $0.id == source })
+        let queue = try await model.playlistEntries(first)
+        let playing = try XCTUnwrap(queue.first)
+        XCTAssertEqual(playing.albumRef, ref); XCTAssertEqual(playing.presentationAlbumID, source)
+        model.addToAlbum([playing], id: destination)
+        let added = try XCTUnwrap(model.playlists.first { $0.id == destination }?.style(for: ref))
+        XCTAssertEqual(added.alias, "My clip"); XCTAssertEqual(added.artwork?.source, picture)
+        model.styleAlbumItem(ref, in: destination) { $0.alias = "Here only"; $0.artwork = nil }
+        XCTAssertEqual(model.playlists.first { $0.id == source }?.style(for: ref)?.artwork?.source, picture)
+        await model.playlistSave?.value
+        XCTAssertEqual(try Data(contentsOf: model.publicStore.fileURL("Projects/clip.mp4")), Data([1]))
+        XCTAssertEqual(try Data(contentsOf: model.publicStore.fileURL("Projects/poster.jpg")), Data([2]))
+    }
+
     // Ordering changed during a global search must apply to the new results, not finish with an older list.
     func testSortWhilePickerSearchIsPendingKeepsTheNewScope() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

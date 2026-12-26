@@ -1,8 +1,21 @@
 import XCTest
 import LibArchive
+import FileManagerCore
 @testable import FileManager
 
 final class ArchiveTests: XCTestCase {
+    func testArchiveMemberSearchMatchesWholePathsAndStopsCancelledWork() async throws {
+        let members = ["Café/a.txt", "Folder/b.txt", "other/CafÉ.jpg"].map { ArchiveMember(path: $0, size: 1, folder: false) }
+        XCTAssertEqual(try ArchiveView.Contents.matches(members, " cafe "), [0, 2])
+        XCTAssertEqual(try ArchiveView.Contents.matches(members, " folder/b "), [1])
+        XCTAssertEqual(try ArchiveView.Contents.matches(members, "missing"), [])
+        let cancelled = Task { () throws -> [Int] in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try ArchiveView.Contents.matches(members, "a")
+        }
+        do { _ = try await cancelled.value; XCTFail("A superseded archive search still ran") }
+        catch { XCTAssertTrue(error is CancellationError) }
+    }
     func testArchiveParserSecurityBaseline() { XCTAssertGreaterThanOrEqual(LibArchive.versionNumber, 3_008_011) }
     func testStoredZIPExtractKeepsBothNamesAndRejectsTraversalAndCorruption() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
