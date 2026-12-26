@@ -76,12 +76,16 @@ import FileManagerCore
         model.presentPreview(try await model.open(a))
         model.previewWorkspace.note = "not yet saved"
         var stale = b; stale.publicIdentity = first.identity
-        model.openInPlace(stale) { _ in XCTFail("source was replaced") }
+        model.openInPlace(stale) { _, _ in XCTFail("source was replaced") }
         XCTAssertEqual(model.previewWorkspace.note, "not yet saved")
         try await model.settled()
         XCTAssertEqual(model.previewWorkspace.note, "not yet saved")
         let opened = expectation(description: "new document presented")
-        model.openInPlace(b) { model.presentPreview($0); opened.fulfill() }
+        model.openInPlace(b) { file, queue in
+            XCTAssertTrue(queue.isEmpty, "text documents must not acquire a media queue")
+            model.presentPreview(file)
+            opened.fulfill()
+        }
         await fulfillment(of: [opened], timeout: 5)
         await model.center.rescues?.value
         let recovered = try model.publicStore.fileURL("Documents/Recovered first.txt")
