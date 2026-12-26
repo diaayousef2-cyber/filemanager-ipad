@@ -130,8 +130,11 @@ func resumeChecks(seed: UInt64) async throws {
         let size = 18 * mega + random.int(0...mega), key = UUID().uuidString, url = Server.file(key, size, seed: 40 + index, mode + (mode.isEmpty ? "" : "&") + "rate=4000000")
         let store = MemoryStore(), read = Box<Int64>(0)
         var state = FileCheckpoint(url: url, name: "f"), stops = 0
+        var comparisonBudget: Int64 = 0
+        let needsReplay = mode == "etag=weak" || mode == "etag=none&modified=0" || mode == "etag=flap"
         while stops < 12 {
             let saved = Box<FileCheckpoint?>(nil), from = state
+            if needsReplay { comparisonBudget += from.claimedExtent }
             let lanes = random.int(1...8)
             let work = Task {
                 do { return try await fetchFile(url, connections: lanes, checkpoint: from, store: store, read: read, saved: saved) }
@@ -144,10 +147,12 @@ func resumeChecks(seed: UInt64) async throws {
             catch { expect(error is CancellationError, "\(mode): \(error)"); state = try JSONDecoder().decode(FileCheckpoint.self, from: JSONEncoder().encode(saved.value ?? from)) }
             stops += 1
         }
+        if !state.complete, needsReplay { comparisonBudget += state.claimedExtent }
         if !state.complete, case .completed(let done) = try await fetchFile(url, checkpoint: state, store: store, read: read).0 { state = done }
         expect(state.complete && store.content(size) == Server.bytes(size, seed: 40 + index), "Resume \(mode): other bytes after \(stops) stops")
-        // A stop loses at most the few kilobytes a connection has of a block it just began.
-        expect(read.value < Int64(size) * 13 / 10, "Resume \(mode): \(read.value) bytes for a file of \(size)")
+        // Stable validators pay no replay budget. Unversioned replies may reread at most
+        // their saved extents for verification plus the same bounded transport overhead.
+        expect(read.value < Int64(size) * 13 / 10 + comparisonBudget, "Resume \(mode): \(read.value) bytes, size \(size), verification budget \(comparisonBudget)")
         note("  resume \(mode.isEmpty ? "strong" : mode): \(stops) stops, \(String(format: "%.2f", Double(read.value) / Double(size))) times the size")
     }
 
@@ -177,7 +182,6 @@ func resumeChecks(seed: UInt64) async throws {
     // A new link: the same file goes on, another one is refused, the tags may differ.
     let size = 16 * mega, store = MemoryStore()
     var state = try await half(Server.file(UUID().uuidString, size, seed: 5, "rate=2500000"), store)
-    let before = state.saved
     state.relink(Server.file("other", size, seed: 6))
     do { _ = try await fetchFile(state.url, checkpoint: state, store: store); expect(false, "Took another file for the same") }
     catch { expect((error as? FileChanged)?.relinked == true, "Other file: \(error)") }
@@ -187,8 +191,7 @@ func resumeChecks(seed: UInt64) async throws {
     if case .completed = try await fetchFile(state.url, checkpoint: state, store: store, read: read).0 {
         expect(store.content(size) == Server.bytes(size, seed: 5), "New link: other bytes")
         let bytes = read.value
-        // The comparison, and the last blocks that two connections raced for, come on top.
-        expect(bytes < Int64(size) - before + 2 * Int64(mega), "A new link keeps the bytes: \(bytes) fetched, \(before) were there")
+        expect(bytes == Int64(size), "One coherent comparison with the replacement, not sparse samples: \(bytes)")
     } else { expect(false, "New link did not finish") }
     // So little is there that no block is whole: these bytes are compared too, or two files would end up in one.
     for (index, mode) in ["another file", "the same file", "changed, without a word"].enumerated() {

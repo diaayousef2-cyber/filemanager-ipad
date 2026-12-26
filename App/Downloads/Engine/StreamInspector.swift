@@ -198,9 +198,9 @@ enum StreamInspector {
                   let total = DownloadPolicy.resourceLength(contentRange: header),
                   DownloadPolicy.contentRange(header, expected: 0..<1, total: total) else { throw FMError.invalidData }
             let step: Int64 = 8 * 1_048_576
-            // Without a tag or date to hold on to, each part must still name this very length.
-            let condition = FileTransfer.validator(FileTransfer.entity(response, total: total))
-            guard total > step else {
+            // Size cannot distinguish two versions. Only a validator can tie independent
+            // slices to this very representation. Otherwise stream one bounded-memory response.
+            guard total > step, let condition = FileTransfer.validator(FileTransfer.entity(response, total: total)) else {
                 whole.resourceLength = total
                 result.append(whole); continue
             }

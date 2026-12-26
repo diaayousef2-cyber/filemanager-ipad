@@ -36,6 +36,19 @@ func integrityChecks() async throws {
     expect(try spool.reader().read(header.count+size) == header + Server.bytes(size, seed:seed), "Exact output with a body 256 times its ordinary in-memory cap")
     note("  coherent real-HTTP track: retained \(count) B of \(size) B, no replacement accepted")
 
+    // The complete first 64 KiB of each retained block agrees with the server. Only one
+    // interior byte in a late block changed: an endpoint/sample comparison accepts the mix.
+    let directSize = Int(BlockMap.size) * 3, local = MemoryStore(), original = Server.bytes(directSize, seed: 71)
+    var resumed = FileCheckpoint(url: Server.file(UUID().uuidString, directSize, seed: 71, "etag=none&modified=0"), name: "fixture.bin")
+    resumed.total = Int64(directSize); resumed.ranges = true; resumed.blocks = BlockMap(total: Int64(directSize))
+    let chunk = Int(BlockMap.size)
+    try local.write(block: 0, Data(original.prefix(chunk))); resumed.blocks?.insert(0)
+    var late = Data(original[(chunk * 2)..<directSize]); late[100_003] ^= 1
+    try local.write(block: 2, late); resumed.blocks?.insert(2)
+    let snapshot = Box<FileCheckpoint?>(nil)
+    do { _ = try await fetchFile(resumed.url, checkpoint: resumed, store: local, saved: snapshot); expect(false, "Mixed a sparse interior change") }
+    catch { expect(error is FileChanged && snapshot.value?.blocks?.done == 2, "Interior change kept the old sparse map: \(error)") }
+    expect(try local.read(block: 2, length: chunk) == late, "Changed input never overwrote retained bytes")
     let collector = PlayerCollector(state: .init(expected: 5), open: { _,_ in throw FMError.invalidData }, persist: { _ in }, report: { _ in })
     let response = await collector.receive(.init(frame:"local", event:"capacity"))
     expect(response.stop, "Over-capacity page player was stopped")

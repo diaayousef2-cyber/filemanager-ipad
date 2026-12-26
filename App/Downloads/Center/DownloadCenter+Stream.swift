@@ -97,6 +97,15 @@ extension DownloadCenter {
             }
             commit(record)
         }
+        // Older plans split a representation without a validator into unrelated ranges.
+        // Preserve and resume those jobs, but never publish mixed versions on length alone.
+        if let completedPlan = record.plan, let savedProgress = record.stream,
+           completedPlan.tracks.contains(where: { $0.pieces.contains(where: StreamTransfer.isLegacySlice) }) {
+            update(id) { $0.detail = "Checking saved video parts…" }
+            let check = StreamTransfer(plan: completedPlan, progress: savedProgress, http: http, spools: spools, connections: 1, recording: nil,
+                                       refresh: { _, _ in nil }, persist: { _, _ in }, report: { _ in })
+            guard try await check.matchesSaved(legacyTracksOnly: true) else { throw FileChanged(relinked: true) }
+        }
         record = Self.merge(record, into: records[id])
         update(id) { $0.state = .finishing; $0.speed = 0; $0.connections = 0; $0.fraction = nil; $0.detail = "Saving as one video…" }
         return try await finishStream(&record, spools: spools, id: id, http: http, privately: privately)

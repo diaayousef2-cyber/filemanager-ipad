@@ -147,7 +147,7 @@ extension FileTransfer {
     /// Writes what a connection has of its block, filled up with zeros: private storage seals whole blocks only.
     /// The checkpoint says how much of it counts. (Lock held.)
     private func keepTail(_ lane: Lane) {
-        guard outcome == nil, let blocks = state.blocks, state.ranges, !wholeOnly, verifiedThrough == 0, !blocks.contains(lane.cursor),
+        guard outcome == nil, let blocks = state.blocks, state.ranges, verifiedThrough == 0, !blocks.contains(lane.cursor),
               let length = state.length(of: lane.cursor), lane.buffer.count > 0, lane.buffer.count < length, lane.buffer.count > state.tails?[lane.cursor] ?? 0 else { return }
         // A failed write (a full disk) costs only this part; what was saved of the block before is the same bytes.
         guard let store, (try? store.write(block: lane.cursor, lane.buffer + Data(count: length - lane.buffer.count))) != nil else { return }
@@ -166,58 +166,6 @@ extension FileTransfer {
         DownloadPolicy.strongETag(entity.etag) ?? (entity.etag == nil ? entity.condition : nil)
     }
 
-    /// Before bytes of an earlier run are used again without a validator that proves them: a few samples from
-    /// the server must equal what is saved.
-    func compareSaved() async throws {
-        let (url, total, blocks, tails, known, relinked, varying) = lock.withLock { (state.url, state.total ?? 0, state.blocks ?? BlockMap(total: 0), state.tails ?? [:], state.entity, state.relinked == true, tagsVary) }
-        let size = 65_536, whole = Self.samples(blocks, count: relinked ? 8 : 4)
-        // A short start has only parts of blocks: they must be of this file just the same.
-        let saved = whole.isEmpty ? tails.keys.sorted().prefix(4).map { ($0, min(size, tails[$0] ?? 0)) } : whole.map { ($0, size) }
-        for (block, most) in saved {
-            let start = Int64(block) * BlockMap.size, length = Int(min(Int64(most), total - start))
-            var request = URLRequest(url: url)
-            request.setValue("bytes=\(start)-\(start + Int64(length) - 1)", forHTTPHeaderField: "Range")
-            var clock = RetryClock(limit: 6)
-            while true {
-                do {
-                    let (data, response) = try await http.fetch(request, limit: length + 1, media: true)
-                    guard response.statusCode == 206, DownloadPolicy.contentRange(response.value(forHTTPHeaderField: "Content-Range") ?? "", expected: start..<(start + Int64(length)), total: total) else {
-                        if let other = DownloadPolicy.resourceLength(contentRange: response.value(forHTTPHeaderField: "Content-Range") ?? ""), other != total { throw FileChanged() }
-                        lock.withLock { wholeOnly = true }; return
-                    }
-                    var answer = Self.entity(response, total: total)
-                    if varying { answer.etag = nil }
-                    if !relinked, known.compare(answer) == .different { throw FileChanged() }
-                    let mine = try lock.withLock { try store(for: state).read(block: block, length: length) }
-                    guard let mine else { throw MissingDownloadPayload() }
-                    guard mine == data else { throw FileChanged() }
-                    lock.withLock { if relinked || state.etag == nil { state.entity = answer } }
-                    break
-                } catch let error as HTTPStatusError where error.status == 416 { throw FileChanged() }
-                catch FMError.tooLarge {
-                    // The host ignored the range: compare the entire durable prefix
-                    // in one streamed response rather than deleting it or trusting one block.
-                    lock.withLock { wholeOnly = true }; return
-                } catch {
-                    guard try await clock.wait(for: TransferProblem.classify(error)) else { throw error }
-                }
-            }
-        }
-        lock.withLock { state.relinked = nil; dirty = true }
-    }
-    /// The first and the last saved block, and some between them.
-    static func samples(_ blocks: BlockMap, count: Int) -> [Int] {
-        guard let last = blocks.lastPresent, count > 0 else { return [] }
-        var result: [Int] = []
-        for step in 0..<count {
-            let aim = count == 1 ? last : last * step / (count - 1)
-            // The saved block at or after the aim.
-            var block = aim
-            while block <= last, !blocks.contains(block) { block = max(block + 1, blocks.gapEnd(from: block)) }
-            if block <= last, !result.contains(block) { result.append(block) }
-        }
-        return result
-    }
     static func entity(_ response: HTTPURLResponse, total: Int64?) -> RemoteEntity {
         RemoteEntity(total: total, etag: response.value(forHTTPHeaderField: "ETag"), modified: response.value(forHTTPHeaderField: "Last-Modified"),
                      date: response.value(forHTTPHeaderField: "Date"))

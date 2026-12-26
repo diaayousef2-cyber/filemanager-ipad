@@ -54,7 +54,7 @@ extension FileTransfer {
         } else {
             request.setValue("bytes=\(start)-", forHTTPHeaderField: "Range")
         }
-        if state.total != nil, !unconditional, let condition = state.entity.condition { request.setValue(condition, forHTTPHeaderField: "If-Range") }
+        if state.total != nil, let condition = Self.validator(state.entity) { request.setValue(condition, forHTTPHeaderField: "If-Range") }
         return request
     }
 
@@ -92,7 +92,7 @@ extension FileTransfer {
             if kind.isManifest { try changeKind(to: .manifest(kind)); return }
             if mediaIntent || (expectsFile && ServedName.parse(response.value(forHTTPHeaderField: "Content-Disposition")) == nil), ["text/html", "application/xhtml+xml"].contains(mime ?? "") { try changeKind(to: .page); return }
             if status == 206, !compressed { try acceptPart(response, lane, request: request, mime: mime) }
-            else if status == 200 { try acceptWhole(response, lane, request: request, mime: mime, compressed: compressed) }
+            else if status == 200 { try acceptWhole(response, lane, mime: mime, compressed: compressed) }
             else { try refuseRanges() }
             lane.answered = true
             if resolved == nil, let final = response.url, final != state.url, HTTPPolicy.allowed(final) { resolved = final }
@@ -142,24 +142,25 @@ extension FileTransfer {
             // First answer: the layout is known now.
             dirty = true
             state.total = total; state.ranges = true; state.blocks = BlockMap(total: total); state.entity = answer; state.mime = mime
+            // A first 206 starting at zero can supply the complete object. Keep its open
+            // connection but never combine independent responses identified only by length.
+            if Self.validator(answer) == nil { wholeOnly = true }
             if state.checksum == nil { state.checksum = ChecksumClaim.advertised { response.value(forHTTPHeaderField: $0) } }
             adoptName(response)
             lane.end = state.blocks?.count ?? 0; lane.reach = lane.end
             _ = try store(for: state)
             return
         }
-        switch state.entity.compare(answer) {
-        case .different: throw FileChanged()
-        case .same: break
-        case .likely:
-            // A server that makes up a new tag for each answer: from now on the date must do.
-            guard state.etag != nil, answer.etag != nil, answer.etag != state.etag else { break }
-            state.etag = nil; dirty = true
-            if !tagsVary { tagsVary = true; if state.saved > 0 { throw Recheck() } }
-        }
+        let comparison = state.entity.compare(answer)
+        if comparison == .different { throw FileChanged() }
+        // A conforming 206 to If-Range attests that the condition matched. Some servers
+        // omit the redundant echo. A contradictory echo, or no condition, proves nothing.
+        guard let condition = request.value(forHTTPHeaderField: "If-Range") else { throw Recheck() }
+        let echo = DownloadPolicy.strongETag(condition) != nil ? answer.etag : answer.modified
+        if let echo, echo != condition { throw Recheck() }
     }
 
-    private func acceptWhole(_ response: HTTPURLResponse, _ lane: Lane, request: URLRequest, mime: String?, compressed: Bool) throws {
+    private func acceptWhole(_ response: HTTPURLResponse, _ lane: Lane, mime: String?, compressed: Bool) throws {
         let length = response.expectedContentLength >= 0 && !compressed ? response.expectedContentLength : nil
         if let length, length > DownloadPolicy.maximum { throw FMError.tooLarge }
         let answer = Self.entity(response, total: length)
@@ -167,20 +168,12 @@ extension FileTransfer {
             if let known = state.total, length != known, length != nil || (state.saved > 0 && known > 0) { throw FileChanged() }
             if state.relinked != true, state.entity.compare(answer) == .different { throw FileChanged() }
             if let length, state.sequential > length { throw FileChanged() }
-            if request.value(forHTTPHeaderField: "If-Range") != nil, !wholeOnly {
-                // "The whole file, if it changed": but it did not. Ask without the condition; where the tags
-                // differ, samples decide whether what is saved belongs to this file.
-                unconditional = true
-                if let mine = state.etag, let other = answer.etag, mine != other {
-                    tagsVary = true; state.etag = nil
-                    if state.saved > 0 { throw Recheck() }
-                }
-                throw TransferInterruption.again
-            }
         }
         // A range was ignored on one of several connections: never write its answer at another place.
         // The others must finish or yield.
         if lane.id != 0 {
+            if let condition = Self.validator(state.entity), let echo = DownloadPolicy.strongETag(condition) != nil ? answer.etag : answer.modified,
+               condition != echo { throw Recheck() }
             wrongAnswers += 1
             release(lane); fewer(); lane.restUntil = RateLimiter.clock() + 20
             if wrongAnswers >= 3 { target = 1; raiseAt = .infinity }

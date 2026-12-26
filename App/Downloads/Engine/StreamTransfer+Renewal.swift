@@ -3,58 +3,86 @@ import FileManagerCore
 
 // Keys of encrypted streams, and fresh addresses when the old ones run out.
 extension StreamTransfer {
-    /// Whether this plan, at new addresses, is the video the saved pieces came from: the first and the last piece
-    /// of each track are fetched again and compared. A track that came as one piece is compared as far as it is here.
-    func matchesSaved() async throws -> Bool {
+    /// A length or matching endpoints cannot establish that a replacement playlist is the same
+    /// rendition. Compare each retained media and framed subtitle byte, bounded to one input
+    /// piece and a 128 KiB read window; never append, truncate or checkpoint during the check.
+    func matchesSaved(legacyTracksOnly: Bool = false) async throws -> Bool {
         try validateInput()
-        for (index, state) in progress.tracks.enumerated() where state.appended > 0 && plan.tracks[index].role != .subtitle {
-            let whole = plan.tracks[index].pieces.prefix(state.appended).contains { $0.wholeResource == true }
-            guard try await whole ? wholeMatches(index, state) : endsMatch(index, state) else { return false }
+        for (index, state) in progress.tracks.enumerated() where state.appended > 0 || (state.wholePrefix ?? 0) > 0 {
+            let track = plan.tracks[index]
+            if legacyTracksOnly, !track.pieces.contains(where: Self.isLegacySlice) { continue }
+            guard try await matchesTrack(index, state) else { return false }
         }
         return true
     }
-    private func endsMatch(_ index: Int, _ state: StreamProgress.Track) async throws -> Bool {
-        let pieces = plan.tracks[index].pieces
-        var opening = 0, prefix = Data()
-        // An initialization section is alike for many videos: go on to the first real piece.
-        while opening < state.appended {
-            prefix.append(try await piece(index, opening, limit: limits.exceptional))
-            opening += 1
-            if !pieces[opening - 1].isInit { break }
-        }
-        let source = Owned(try spools[index].reader())
-        guard try Self.matches(prefix, in: source.value) else { return false }
-        guard state.appended > opening else { return true }
-        let last = try await piece(index, state.appended - 1, limit: limits.exceptional)
-        var skip = state.length - Int64(prefix.count) - Int64(last.count)
-        guard skip >= 0 else { return false }
-        while skip > 0 {
-            try Task.checkCancellation()
-            let step = try source.value.read(Int(min(skip, 8 * 1_048_576))).count
-            guard step > 0 else { return false }
-            skip -= Int64(step)
-        }
-        return try Self.matches(last, in: source.value)
+
+    /// A persisted synthetic slice from the earlier planner: keep its spool and shape on
+    /// resume, but verify the group against ONE complete response before publishing the file.
+    static func isLegacySlice(_ piece: StreamPlanPiece) -> Bool {
+        piece.range != nil && piece.resourceLength != nil && piece.rangeCondition == nil
     }
-    private func wholeMatches(_ index: Int, _ state: StreamProgress.Track) async throws -> Bool {
-        let reader = Owned(try spools[index].reader())
-        var consumed: Int64 = 0
-        do {
-            for number in 0..<state.appended {
-                try Task.checkCancellation()
-                let source = plan.tracks[index].pieces[number]
-                if source.wholeResource == true {
-                    consumed += try await readWhole(source, track: index) { bytes in
-                        guard try Self.matches(bytes, in: reader.value) else { throw FileChanged(relinked: true) }
-                    }
-                } else {
-                    let data = try await piece(index, number, limit: limits.exceptional)
-                    guard try Self.matches(data, in: reader.value) else { return false }
-                    consumed += Int64(data.count)
+    private struct PrefixMatched: Error {}
+    private func matchesTrack(_ index: Int, _ state: StreamProgress.Track) async throws -> Bool {
+        let track = plan.tracks[index], reader = Owned(try spools[index].reader())
+        var consumed: Int64 = 0, number = 0
+        // Stop the HTTP read exactly after a retained unfinished prefix. The ordinary resume
+        // path compares that prefix again against the response that actually appends its suffix.
+        func whole(_ piece: StreamPlanPiece, prefix: Int64? = nil) async throws -> Int64 {
+            final class Count: @unchecked Sendable { var n: Int64 = 0 }
+            let count = Count()
+            do {
+                return try await readWhole(piece, track: index) { bytes in
+                    let size = prefix.map { Int(min(Int64(bytes.count), $0 - count.n)) } ?? bytes.count
+                    guard try Self.matches(size == bytes.count ? bytes : Data(bytes.prefix(size)), in: reader.value) else { throw FileChanged(relinked: true) }
+                    count.n += Int64(size)
+                    if count.n == prefix { throw PrefixMatched() }
                 }
+            } catch is PrefixMatched { return count.n }
+        }
+        do {
+            while number < state.appended {
+                try Task.checkCancellation()
+                let source = track.pieces[number]
+                if Self.isLegacySlice(source) {
+                    guard let total = source.resourceLength, source.range?.offset == 0, !source.isInit, source.key == nil else { return false }
+                    var extent: Int64 = 0
+                    while number < state.appended && extent < total {
+                        let next = track.pieces[number]
+                        guard Self.isLegacySlice(next), next.url == source.url, next.resourceLength == total,
+                              next.region == source.region, let span = try StreamBodyWindow.range(next.range), span.lowerBound == extent else { return false }
+                        extent = span.upperBound; number += 1
+                    }
+                    var one = source; one.range = nil; one.wholeResource = true
+                    guard extent == total || number == state.appended else { return false }
+                    let remaining = state.length - consumed
+                    guard remaining >= 0 else { return false }
+                    consumed += try await whole(one, prefix: extent == total ? nil : remaining)
+                } else if source.wholeResource == true {
+                    consumed += try await whole(source); number += 1
+                } else {
+                    let n = number
+                    let amount: Int64 = try await StreamOversizeLane.shared.withResult {
+                        let data = try await self.piece(index, n, limit: self.limits.exceptional)
+                        var count = Int64(data.count)
+                        if track.role == .subtitle {
+                            let frame = Self.subtitleFrame(bytes: data.count, region: source.region)
+                            guard try Self.matches(frame, in: reader.value) else { throw FileChanged(relinked: true) }
+                            count += Int64(frame.count)
+                        }
+                        guard try Self.matches(data, in: reader.value) else { throw FileChanged(relinked: true) }
+                        return count
+                    }
+                    consumed += amount; number += 1
+                }
+                guard consumed <= state.length else { return false }
+            }
+            guard consumed == state.length else { return false }
+            if let prefix = state.wholePrefix, prefix > 0 {
+                guard number < track.pieces.count, track.pieces[number].wholeResource == true else { return false }
+                return try await whole(track.pieces[number], prefix: prefix) == prefix
             }
         } catch is FileChanged { return false }
-        return consumed == state.length
+        return true
     }
 
     static func matches(_ bytes: Data, in reader: MediaByteSource) throws -> Bool {

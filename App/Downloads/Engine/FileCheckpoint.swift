@@ -35,7 +35,6 @@ struct FileCheckpoint: Codable, Sendable {
         get { RemoteEntity(total: total, etag: etag, modified: modified, date: date) }
         set { etag = newValue.etag; modified = newValue.modified; date = newValue.date }
     }
-    var strong: Bool { DownloadPolicy.strongETag(etag) != nil }
     /// Continues with another address of the same file.
     mutating func relink(_ address: URL) {
         guard address != url else { return }

@@ -158,7 +158,8 @@ func centerChecks() async throws {
         let good = key()
         bench.center.relink(id, to: Server.file(good, size, seed: 8, "etag=none&name=two.bin")); try await bench.done(id)
         expect(bench.item(id)?.state == .completed && bench.file("Downloads/two.bin") == Server.bytes(size, seed: 8), "The same file elsewhere: \(String(describing: bench.item(id)))")
-        let bytes = try await Server.stats(good).bytes; expect(bytes < Int64(12 * mega), "Kept bytes: \(bytes)")
+        let stats = try await Server.stats(good)
+        expect(stats.bytes == Int64(size) && stats.requests == 1, "One coherent new representation, \(stats.bytes) bytes in \(stats.requests) requests")
         // Another place takes over when the first one closes.
         let mirror = Server.file(key(), size, seed: 8)
         let two = try XCTUnwrap(bench.center.enqueue(DownloadRequest(url: Server.file(key(), size, seed: 8, "once=1&drop=5000000&name=three.bin"), mirrors: [mirror])))

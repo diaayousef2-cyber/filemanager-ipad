@@ -163,7 +163,7 @@ import FileManagerCore
                 let engine = StreamTransfer(plan: plan, progress: progress, http: http, spools: [FrozenSpool(stored)], connections: 1,
                                             recording: nil, refresh: { _, _ in nil }, persist: { _, _ in XCTFail("Recheck wrote metadata") }, report: { _ in })
                 let match = try await engine.matchesSaved()
-                XCTAssertEqual(match, scenario == 0 || role == .subtitle, "\(role), case \(scenario)")
+                XCTAssertEqual(match, scenario == 0, "\(role), case \(scenario)")
             }
         }
     }
@@ -208,7 +208,8 @@ import FileManagerCore
         let strong = try await StreamInspector.split([original], http: probe("\"one\""))
         XCTAssertEqual(strong.count, 3); XCTAssertTrue(strong.allSatisfy { $0.rangeCondition == "\"one\"" && $0.resourceLength == Int64(big) })
         let weak = try await StreamInspector.split([original], http: probe("W/\"one\""))
-        XCTAssertEqual(weak.count, 3); XCTAssertTrue(weak.allSatisfy { $0.rangeCondition == nil && $0.resourceLength == Int64(big) }, "in parts as well, held together by the length")
+        XCTAssertEqual(weak.count, 1); XCTAssertEqual(weak.first?.wholeResource, true)
+        XCTAssertNil(weak.first?.range); XCTAssertEqual(weak.first?.resourceLength, Int64(big))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -237,6 +238,29 @@ import FileManagerCore
         XCTAssertEqual(try spool.reader().read(body.count), body); XCTAssertEqual(good.requests.count, 1)
         let verifies = try await engine(.init(body: body, declared: body.count), spool, completed).matchesSaved()
         XCTAssertTrue(verifies)
+    }
+
+    func testLegacyUnversionedSlicesCannotPublishAMixedSameLengthTrack() async throws {
+        let bytes = Data([0,0,0,16,102,116,121,112]) + Data(repeating: 9, count: 200_000)
+        let cut = 90_000
+        let pieces = [0..<cut, cut..<bytes.count].enumerated().map { i, span in
+            var p = StreamPlanPiece(url: url, range: .init(offset: Int64(span.lowerBound), length: Int64(span.count)),
+                                    key: nil, sequence: UInt64(i), isInit: false, region: 0, duration: 1)
+            p.resourceLength = Int64(bytes.count); return p
+        }
+        let plan = StreamPlan(format: .dash, source: url, tracks: [.init(role: .main, pieces: pieces)], keys: [], live: false, duration: 2, quality: nil)
+        for changed in [false, true] {
+            var stored = bytes
+            if changed { stored[100_003] ^= 1 }
+            var progress = StreamProgress(tracks: 1)
+            progress.tracks[0].appended = 2; progress.tracks[0].length = Int64(stored.count)
+            let response = SegmentReply(body: bytes, declared: bytes.count)
+            let engine = StreamTransfer(plan: plan, progress: progress, http: response, spools: [FrozenSpool(stored)],
+                                        connections: 2, recording: nil, refresh: { _,_ in nil }, persist: { _, _ in XCTFail("Modified old plan") }, report: { _ in })
+            let accepted = try await engine.matchesSaved(legacyTracksOnly: true)
+            XCTAssertEqual(accepted, !changed)
+            XCTAssertEqual(response.requests.count, 1); XCTAssertNil(response.requests.first?.value(forHTTPHeaderField: "Range"))
+        }
     }
 
     func testSyntheticConditionalRangeRejectsReplacementEvenWhenItIsTheSameLength() async throws {

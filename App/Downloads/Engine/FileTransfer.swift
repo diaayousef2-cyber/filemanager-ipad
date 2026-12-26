@@ -65,7 +65,7 @@ extension TransferHTTP: FileTransferTransport {
 ///
 /// Every block is written whole and recorded only after it is on disk. Bytes of two versions of a file never
 /// mix: each answer must describe the version the download began with, and where the server gives nothing to
-/// tell versions apart, saved bytes are compared with fresh ones before they are used again.
+/// tell versions apart, a single response supplies the file and checks all retained bytes on resume.
 ///
 /// This file has the frame; `+Lanes` who downloads what, `+Answers` what a server may answer, `+Bytes` writing.
 final class FileTransfer: @unchecked Sendable {
@@ -134,10 +134,6 @@ final class FileTransfer: @unchecked Sendable {
     /// Where redirects ended: later connections go there directly.
     var resolved: URL?
     var firstBlockChecked = false
-    /// The server keeps answering conditional requests with the whole file although nothing changed.
-    var unconditional = false
-    /// It makes up a new tag for every answer.
-    var tagsVary = false
     /// About the best speed a connection has had here, for judging the others when few are left.
     var pace = 0.0
     var wrongAnswers = 0
@@ -193,19 +189,16 @@ final class FileTransfer: @unchecked Sendable {
         // Final data was synced before this snapshot. No validator request or
         // active network connection is required merely to finish publication.
         if state.complete, state.relinked != true { return .completed(state) }
-        if state.saved > 0 {
-            if state.total == nil || state.blocks == nil || !state.ranges || state.rangesRefused == true { lock.withLock { wholeOnly = true } }
-            else if state.relinked == true || !state.strong { try await compareSaved() }
-        }
-        var rechecks = 0
-        while true {
-            do { try await runLanes(); break }
-            catch is Recheck {
-                rechecks += 1
-                guard rechecks <= 3 else { throw FileChanged() }
-                lock.withLock { for lane in lanes { lane.buffer = Data() } }
-                try await compareSaved()
-            }
+        // A validator belongs to one URL. Length and a few matching prefixes cannot rule out
+        // an interior replacement, and a different URL may reuse the same ETag for other bytes.
+        if state.saved > 0 && (state.relinked == true || state.total == nil || state.blocks == nil || !state.ranges || state.rangesRefused == true)
+            || (state.total != nil && Self.validator(state.entity) == nil) { wholeOnly = true }
+        do { try await runLanes() }
+        catch is Recheck {
+            // Conflicting validators in parallel responses: cancel their lanes, then compare ALL
+            // retained blocks with one streamed representation before any new claim is published.
+            lock.withLock { wholeOnly = true; for lane in lanes { lane.buffer = Data() } }
+            try await runLanes()
         }
         if let outcome = lock.withLock({ outcome }) { return outcome }
         try Task.checkCancellation()

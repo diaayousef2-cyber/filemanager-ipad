@@ -289,7 +289,7 @@ final class StreamTransfer: @unchecked Sendable {
                             }
                             let charge = span == nil && largest[track] > 0 ? min(Int(amount), max(1 << 20, largest[track] * 2)) : Int(amount)
                             if !large, charge > limits.pool - charged { continue }
-                            let ticket = Ticket(track: track, index: index, bytes: large ? limits.exceptional : Int(amount), charge: large ? 0 : charge, large: large, retry: retry, whole: whole)
+                            let ticket = Ticket(track: track, index: index, bytes: large ? limits.exceptional : charge, charge: large ? 0 : charge, large: large, retry: retry, whole: whole)
                             let seconds = progress.tracks[track].seconds
                             if best == nil || seconds < best!.seconds { best = (ticket, seconds) }
                         }
