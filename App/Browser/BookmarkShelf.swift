@@ -112,7 +112,7 @@ import FileManagerCore
         }
 
         private func configure(_ cell: UITableViewCell, row: Row) {
-            cell.accessoryType = .none
+            cell.accessoryType = .none; cell.accessoryView = nil
             cell.accessibilityIdentifier = row == .up ? "bookmarks.up" : "bookmarks.item"
             cell.accessibilityTraits = .button
             var content = cell.defaultContentConfiguration()
@@ -124,11 +124,11 @@ import FileManagerCore
             case .entry(let id):
                 guard let item = items[id] else { return }
                 content.text = item.title; content.textProperties.numberOfLines = 1
+                (cell as? LiftCell)?.setActions(menu(for: id), name: item.title, folder: item.isFolder)
                 if item.isFolder {
                     content.image = UIImage(systemName: "folder.fill")
                     content.imageProperties.tintColor = Design.Palette.orange.uiColor
                     content.secondaryText = Format.count(folderCounts[id, default: 0], "item")
-                    cell.accessoryType = .disclosureIndicator
                     cell.accessibilityIdentifier = "bookmarks.folder"
                 } else {
                     content.image = (parent.model.icons.icon(for: item.address ?? "") ?? UIImage(systemName: "globe"))
@@ -174,38 +174,44 @@ import FileManagerCore
             return actions
         }
 
-        func tableView(_ table: UITableView, contextMenuConfigurationForRowAt path: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
-            guard let row = record(at: path) else { return nil }
-            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-                guard let self else { return nil }
-                var actions: [UIAction] = [
-                    UIAction(title: "Edit or Move…", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.parent.edit(row) }
+        // Holding a row belongs exclusively to UITableView's native drag interaction. A
+        // row-wide context menu interprets the exact same hold as a menu and can trigger
+        // Edit when the finger reaches a folder. Keep these actions on their own button.
+        private func menu(for id: UUID) -> UIMenu {
+            UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] complete in
+                complete(self?.actions(for: id) ?? [])
+            }])
+        }
+
+        private func actions(for id: UUID) -> [UIAction] {
+            guard let row = items[id], parent.model.browsingAvailable else { return [] }
+            var actions: [UIAction] = [
+                UIAction(title: "Edit or Move…", image: UIImage(systemName: "pencil")) { [weak self] _ in self?.parent.edit(row) }
+            ]
+            if let url = row.address.flatMap(URL.init(string:)) {
+                actions += [
+                    UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.square")) { [weak self] _ in self?.parent.model.openInNewTab(url, background: false); self?.parent.close() },
+                    UIAction(title: "Open in Background", image: UIImage(systemName: "square.on.square.dashed")) { [weak self] _ in self?.parent.model.openInNewTab(url, background: true) },
+                    UIAction(title: "Add to Reading List", image: UIImage(systemName: "eyeglasses")) { [weak self] _ in self?.parent.model.addToReadingList(url, title: row.title) },
+                    UIAction(title: "Copy Link", image: UIImage(systemName: "link")) { _ in UIPasteboard.general.url = url }
                 ]
-                if let url = row.address.flatMap(URL.init(string:)) {
-                    actions += [
-                        UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.square")) { [weak self] _ in self?.parent.model.openInNewTab(url, background: false); self?.parent.close() },
-                        UIAction(title: "Open in Background", image: UIImage(systemName: "square.on.square.dashed")) { [weak self] _ in self?.parent.model.openInNewTab(url, background: true) },
-                        UIAction(title: "Add to Reading List", image: UIImage(systemName: "eyeglasses")) { [weak self] _ in self?.parent.model.addToReadingList(url, title: row.title) },
-                        UIAction(title: "Copy Link", image: UIImage(systemName: "link")) { _ in UIPasteboard.general.url = url }
-                    ]
-                } else {
-                    let hasLinks = parent.model.bookmarks.items.contains { $0.parent == row.id && $0.address != nil }
-                    actions.append(UIAction(title: "Open Bookmarks in New Tabs", image: UIImage(systemName: "plus.square.on.square"), attributes: hasLinks ? [] : [.disabled]) { [weak self] _ in
-                        self?.parent.model.openBookmarks(in: row.id)
+            } else {
+                let hasLinks = parent.model.bookmarks.items.contains { $0.parent == row.id && $0.address != nil }
+                actions.append(UIAction(title: "Open Bookmarks in New Tabs", image: UIImage(systemName: "plus.square.on.square"), attributes: hasLinks ? [] : [.disabled]) { [weak self] _ in
+                    self?.parent.model.openBookmarks(in: row.id)
+                })
+            }
+            if parent.query.isEmpty, let index = rows.firstIndex(where: { $0.id == row.id }) {
+                for (offset, title, symbol) in [(-1, "Move Up", "arrow.up"), (1, "Move Down", "arrow.down")] where rows.indices.contains(index + offset) {
+                    actions.append(UIAction(title: title, image: UIImage(systemName: symbol)) { [weak self] _ in
+                        guard let self, parent.query.isEmpty, let current = rows.firstIndex(where: { $0.id == row.id }), rows.indices.contains(current + offset) else { return }
+                        let token = BookmarkDrag(owner: parent.model.common.token, id: row.id)
+                        parent.model.dropBookmarks([token], in: parent.folder, atListed: current + (offset > 0 ? 2 : -1))
                     })
                 }
-                if parent.query.isEmpty, let index = rows.firstIndex(where: { $0.id == row.id }) {
-                    for (offset, title, symbol) in [(-1, "Move Up", "arrow.up"), (1, "Move Down", "arrow.down")] where rows.indices.contains(index + offset) {
-                        actions.append(UIAction(title: title, image: UIImage(systemName: symbol)) { [weak self] _ in
-                            guard let self, parent.query.isEmpty, let current = rows.firstIndex(where: { $0.id == row.id }), rows.indices.contains(current + offset) else { return }
-                            let token = BookmarkDrag(owner: parent.model.common.token, id: row.id)
-                            parent.model.dropBookmarks([token], in: parent.folder, atListed: current + (offset > 0 ? 2 : -1))
-                        })
-                    }
-                }
-                actions.append(UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in self?.parent.remove(row) })
-                return UIMenu(children: actions)
             }
+            actions.append(UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in self?.parent.remove(row) })
+            return actions
         }
 
         // Local object delivery is synchronous, no bytes on disk, no providers to race or reorder.
@@ -330,14 +336,46 @@ import FileManagerCore
     var lifted = false { didSet { updateLift() } }
     var marked = false { didSet { setNeedsUpdateConfiguration() } }
 
+    // A secondary menu, not a reorder handle. A tap on the title/icon still opens
+    // the item; hold anywhere on its content to lift it. Retain the folder chevron.
+    private lazy var more: UIButton = {
+        let button = UIButton(type: .system)
+        button.setImage(UIImage(systemName: "ellipsis"), for: .normal)
+        button.showsMenuAsPrimaryAction = true
+        button.accessibilityIdentifier = "bookmarks.actions"
+        button.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([button.widthAnchor.constraint(equalToConstant: Design.Size.touch),
+                                     button.heightAnchor.constraint(equalToConstant: Design.Size.touch)])
+        return button
+    }()
+    private lazy var disclosure: UIImageView = {
+        let image = UIImageView(image: UIImage(systemName: "chevron.forward", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)))
+        image.tintColor = .tertiaryLabel; image.isAccessibilityElement = false
+        image.contentMode = .scaleAspectFit
+        return image
+    }()
+    private lazy var tools: UIStackView = {
+        let stack = UIStackView(arrangedSubviews: [more, disclosure])
+        stack.axis = .horizontal; stack.alignment = .center; stack.spacing = 0
+        return stack
+    }()
+    func setActions(_ menu: UIMenu, name: String, folder: Bool) {
+        more.menu = menu; more.accessibilityLabel = "Actions for " + name
+        disclosure.isHidden = !folder
+        tools.frame = CGRect(x: 0, y: 0, width: Design.Size.touch + (folder ? 12 : 0), height: Design.Size.touch)
+        accessoryView = tools
+    }
+
     override func dragStateDidChange(_ dragState: UITableViewCell.DragState) {
         super.dragStateDidChange(dragState)
         updateLift()
     }
     private func updateLift() {
         contentView.alpha = lifted ? 0 : 1
-        // UIKit's disclosure indicator is outside contentView.
-        accessoryType = lifted ? .none : (accessibilityIdentifier == "bookmarks.folder" ? .disclosureIndicator : .none)
+        // UIKit draws accessories outside contentView. They travel with the
+        // logical row and must not remain behind as a second interactive ghost.
+        accessoryView?.alpha = lifted ? 0 : 1
+        accessoryView?.isUserInteractionEnabled = !lifted
     }
     override func updateConfiguration(using state: UICellConfigurationState) {
         super.updateConfiguration(using: state)
@@ -348,6 +386,7 @@ import FileManagerCore
         backgroundConfiguration = background
     }
     override func prepareForReuse() {
-        super.prepareForReuse(); lifted = false; marked = false
+        super.prepareForReuse(); accessoryView = nil; more.menu = nil
+        lifted = false; marked = false
     }
 }

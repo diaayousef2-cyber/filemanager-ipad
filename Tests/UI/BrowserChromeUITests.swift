@@ -482,12 +482,17 @@ import XCTest
         XCTAssertTrue(save.isHittable)
         save.tap()
         XCTAssertTrue(original.waitForNonExistence(timeout: 5), "saving clears the draft")
-        app.buttons["Done"].tap()
+        let done = app.buttons["panel.done"]
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 6), "the rule manager has dismissed before changing tabs")
 
         let opener = windows.matching(NSPredicate(format: "label == %@", "First browser fixture")).firstMatch
         opener.tap()
         let again = app.webViews.links["Try redirected fixture again"]
-        XCTAssertTrue(again.waitForExistence(timeout: 5))
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            opener.isSelected && again.exists && again.isHittable
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 12), .completed, "the selected opener's web link is interactable after returning")
         let before = windows.count
         again.tap()
         XCTAssertTrue(app.buttons["shield.banner.open"].waitForExistence(timeout: 6),
@@ -538,6 +543,11 @@ import XCTest
         XCTAssertTrue(page.waitForNonExistence(timeout: 5))
         up.tap(); XCTAssertTrue(page.waitForExistence(timeout: 5))
         attach("Nested bookmarks after real local drags", app: app)
+        let actions = app.buttons.matching(identifier: "bookmarks.actions")
+            .matching(NSPredicate(format: "label == %@", "Actions for First browser fixture")).firstMatch
+        XCTAssertTrue(actions.waitForExistence(timeout: 5))
+        actions.tap()
+        XCTAssertTrue(app.buttons["Edit or Move…"].waitForExistence(timeout: 5), "the menu remains available without competing with the row's lift")
     }
 
     private func launch(_ path: String) -> XCUIApplication {

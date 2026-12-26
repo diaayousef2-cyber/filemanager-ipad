@@ -28,7 +28,11 @@ final class WebPageContainer: UIView {
         subviews.forEach { $0.removeFromSuperview() }
         following = nil; bars = nil
         web = view; view.autoresizingMask = []
-        view.transform = .identity; view.frame = bounds
+        view.transform = .identity
+        // SwiftUI creates this container at a transient zero size when returning
+        // to a resident tab. Do not give WebKit an impossible viewport: doing so
+        // invalidates its already-rendered geometry, page scale and hit regions.
+        if !bounds.isEmpty, view.frame != bounds { view.frame = bounds }
         addSubview(view)
         priorSize = bounds.size
         setNeedsLayout()

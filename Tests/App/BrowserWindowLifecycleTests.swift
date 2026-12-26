@@ -1,5 +1,6 @@
 import Foundation
 import WebKit
+import UIKit
 import XCTest
 import FileManagerCore
 @testable import FileManager
@@ -13,6 +14,22 @@ import FileManagerCore
     override func tearDown() async throws { try? FileManager.default.removeItem(at: folder) }
     private func browser() throws -> BrowserModel {
         BrowserModel(snapshotURL: folder.appendingPathComponent("Tabs.json"), shield: try BrowserShield.fixture(in: folder))
+    }
+
+    func testResidentWebViewRetainsItsViewportUntilTheReplacementPaneIsMeasured() {
+        let size = CGSize(width: 960, height: 690)
+        let first = WebPageContainer(frame: CGRect(origin: .zero, size: size))
+        let web = WKWebView(frame: first.bounds, configuration: BrowserModel.inertConfiguration())
+        first.show(web)
+        XCTAssertEqual(web.bounds.size, size)
+        let returning = WebPageContainer(frame: .zero)
+        returning.show(web)
+        XCTAssertTrue(web.superview === returning)
+        XCTAssertEqual(web.bounds.size, size, "a transient zero-size SwiftUI mount must not reset a resident tab's viewport")
+        let smaller = WebPageContainer(frame: CGRect(x: 0, y: 0, width: 430, height: 560))
+        smaller.show(web)
+        XCTAssertTrue(web.superview === smaller)
+        XCTAssertEqual(web.frame, smaller.bounds, "the next measured size is still applied immediately")
     }
 
     func testLeadingWindowEndsIncognitoAndKeepsOrdinaryProfile() throws {
