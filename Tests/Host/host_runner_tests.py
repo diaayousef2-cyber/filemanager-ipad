@@ -54,6 +54,15 @@ class HostRunnerTests(unittest.TestCase):
                 run.__globals__["OUT"] = previous
 
 
+    def test_independent_check_timeout_is_not_a_pass(self):
+        run = MODULE["run_independent_check"]
+        status, output = run([sys.executable, "-c", "import time; print('began', flush=True); time.sleep(30)"], dict(os.environ), 2)
+        self.assertEqual(status, 124)
+        self.assertIn("CHECK TIMEOUT", output)
+        status, output = run([sys.executable, "-c", "print('ok')"], dict(os.environ), 10)
+        self.assertEqual(status, 0)
+        self.assertIn("ok", output)
+
     def test_non_utf8_redirect_cannot_abort_swift_output(self):
         run = MODULE["run_package_tests"]
         previous = run.__globals__["OUT"]

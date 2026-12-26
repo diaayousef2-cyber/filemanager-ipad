@@ -307,8 +307,11 @@ def main() -> int:
     parser.add_argument("--only", help="comma-separated programs: host,vault,media,downloads, or tests alone")
     parser.add_argument("--part", help="one group of the vault or download checks (their `parts`), or the filter of --only tests")
     parser.add_argument("--jobs", type=int, default=max(2, (os.cpu_count() or 4) - 2), help="check processes at once")
+    parser.add_argument("--part-timeout", type=int, help="maximum seconds per independent host check; timeout is a recorded failure")
     parser.add_argument("--bench", action="store_true", help="time the private library instead of checking it (with --only vault)")
     args = parser.parse_args()
+    if args.part_timeout is not None and args.part_timeout <= 0:
+        parser.error("--part-timeout must be positive")
     try:
         programs = select_programs(args.only)
     except ValueError as error:
@@ -355,9 +358,8 @@ def main() -> int:
         start = time.time()
         # Each process has its own temporary folder: the staging area in it is wiped on purpose by one of the checks.
         with tempfile.TemporaryDirectory(prefix="fm-host-", ignore_cleanup_errors=True) as own:
-            done = subprocess.run(entry[1], env=dict(env, TEMP=own, TMP=own, TMPDIR=own), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                  text=True, encoding="utf-8", errors="replace")
-        return entry[0], done.returncode, time.time() - start, done.stdout
+            code, output = run_independent_check(entry[1], dict(env, TEMP=own, TMP=own, TMPDIR=own), args.part_timeout)
+        return entry[0], code, time.time() - start, output
 
     if not runs:
         if server:
@@ -376,6 +378,19 @@ def main() -> int:
     if "vault" in programs and not args.part and not status:
         status = recovery_check(command("vault", "write"), env)
     return status
+
+
+def run_independent_check(command: list[str], env: dict, timeout: int | None) -> tuple[int, str]:
+    """A hung fixture must not erase the completed results of its siblings."""
+    try:
+        done = subprocess.run(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        return done.returncode, done.stdout
+    except subprocess.TimeoutExpired as error:
+        output = error.stdout or ""
+        if isinstance(output, bytes):
+            output = output.decode("utf-8", errors="replace")
+        return 124, output + f"\nCHECK TIMEOUT after {timeout} s; no pass recorded.\n"
 
 
 def recovery_check(write: list[str], env: dict) -> int:
