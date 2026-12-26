@@ -195,7 +195,7 @@ final class LibraryOperationsTests: XCTestCase {
         let privateItem = try await privateStore.createText(name: "private.txt", text: "keep", parent: nil)
         do { try await privateStore.moveToTrash([privateItem.id], expectedStorage: [privateItem.id: UUID()]); XCTFail("Moved the wrong storage revision") }
         catch { XCTAssertTrue(isConflict(error)) }
-        let visible = try await privateStore.isVisible(privateItem.id)
+        let visible = await privateStore.isVisible(privateItem.id)
         XCTAssertTrue(visible)
     }
 

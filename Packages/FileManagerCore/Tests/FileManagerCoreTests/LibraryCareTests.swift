@@ -28,7 +28,8 @@ final class LibraryCareTests: XCTestCase {
         let seen = Seen()
         let damaged = try await store.verifyFiles { done, total, files, count in seen.set(done, total, files, count) }
         XCTAssertEqual(Set(damaged.map(\.id)), [items[2].id, items[3].id])
-        XCTAssertEqual(seen.last, [1_048_576 * 2 + 915, 1_048_576 * 2 + 915, 4, 4])
+        let expectedTotal: Int64 = 1_048_576 * 2 + 915
+        XCTAssertEqual(seen.last, [expectedTotal, expectedTotal, 4, 4])
         let session = try await store.metadataSession()
         await store.lock()
         do { _ = try await store.verifyFiles(session: session); XCTFail("A closed library was read") } catch FMError.locked {}

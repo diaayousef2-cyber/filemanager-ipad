@@ -124,7 +124,11 @@ extension DownloadCenter {
         }
         if step < 1e-6 {
             // No room between two neighbors any more: number the queue anew.
-            let order = rest[..<position] + block + rest[position...]
+            var order: [DownloadEntry] = []
+            order.reserveCapacity(queue.count)
+            order.append(contentsOf: rest[..<position])
+            order.append(contentsOf: block)
+            order.append(contentsOf: rest[position...])
             for (index, entry) in order.enumerated() { place(entry.id, at: lastPlace - Double(order.count - index)) }
         } else {
             for (index, entry) in block.enumerated() { place(entry.id, at: from + Double(index) * step) }
