@@ -1,32 +1,23 @@
 import SwiftUI
 
-/// A small rounded label in content: a filter, a tag, a removable token. Not glass.
+/// A small rounded label in content: a filter or a tag. Not glass.
 struct Chip: View {
     let title: String
     var symbol: String? = nil
-    var count: Int? = nil
     var selected = false
     var tint = Design.accent
-    /// Shows a remove button inside the chip.
-    var remove: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 6) {
             if let symbol { Image(systemName: symbol).font(.footnote.weight(.semibold)).accessibilityHidden(true) }
             Text(title).font(.subheadline.weight(selected ? .semibold : .medium)).lineLimit(1)
-            if let count { Text(count.formatted()).font(.footnote.monospacedDigit()).opacity(0.7).contentTransition(.numericText(value: Double(count))) }
-            if let remove {
-                Button(action: remove) { Image(systemName: "xmark").font(.caption.weight(.bold)).frame(width: 34, height: 34).contentShape(Rectangle()) }
-                    .buttonStyle(.press).accessibilityLabel("Remove " + title)
-            }
         }
         .foregroundStyle(selected ? Design.onAccent : Color.primary)
-        .padding(.leading, 14).padding(.trailing, remove == nil ? 14 : 0)
+        .padding(.horizontal, 14)
         .frame(minHeight: 34)
         .background(selected ? tint : Design.fill, in: Capsule())
         .contentShape(.hoverEffect, Capsule())
         .motion(Design.Motion.quick, value: selected)
-        .motion(Design.Motion.quick, value: count)
     }
 }
 

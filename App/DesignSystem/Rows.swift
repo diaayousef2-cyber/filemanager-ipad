@@ -14,7 +14,7 @@ struct SymbolTile: View {
         Image(systemName: symbol)
             .font(.system(size: side * 0.5, weight: .semibold)).symbolRenderingMode(.hierarchical)
             .contentTransition(.symbolEffect(.replace))
-            .foregroundStyle(filled ? Color.white : tint)
+            .foregroundStyle(filled ? Design.onAccent : tint)
             .frame(width: side, height: side)
             .background { SymbolPlate(tint: tint, filled: filled, radius: side * 0.3) }
             .accessibilityHidden(true)
@@ -71,7 +71,7 @@ struct RowLabel: View {
             if let symbol { SymbolTile(symbol: symbol, tint: tint ?? topic ?? Design.accent, filled: filled) }
             VStack(alignment: .leading, spacing: Design.Space.xxs) {
                 Text(title).foregroundStyle(destructive ? Design.danger : Color.primary)
-                if let detail { Text(detail).font(.footnote).foregroundStyle(Color.secondary) }
+                if let detail { Text(detail).font(.footnote).foregroundStyle(Design.detailInk) }
                 if type.isAccessibilitySize, let value { trailing(value) }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -84,7 +84,7 @@ struct RowLabel: View {
         .accessibilityElement(children: .combine)
     }
     private func trailing(_ text: String) -> some View {
-        Text(text).font(.subheadline.weight(.medium)).foregroundStyle(Color.secondary)
+        Text(text).font(.subheadline.weight(.medium)).foregroundStyle(Design.detailInk)
             .contentTransition(.numericText()).motion(Design.Motion.quick, value: text)
     }
 }

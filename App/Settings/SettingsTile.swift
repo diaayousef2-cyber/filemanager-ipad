@@ -8,13 +8,15 @@ struct SettingsTile: View {
     let page: SettingsPage
     @State private var space: StorageSpace?
     var body: some View {
-        let fact = fact
+        // Only the download tile reads transfer state; never scan the full history during layout.
+        let download = page == .downloads ? SettingsDownloadActivity(model.downloads.summary(privately: model.inVault)) : nil
+        let fact = download?.label ?? self.fact
         VStack(alignment: .leading, spacing: Design.Space.m) {
             HStack(alignment: .top, spacing: Design.Space.s) {
                 SymbolTile(symbol: page.symbol, tint: page.tint, scale: 1.3)
                 Spacer(minLength: 0)
                 // At very large text sizes leave the room to the name and state rather than shrinking the text.
-                if !type.isAccessibilitySize { SettingsPicture(page: page, space: space).frame(width: 118, height: 58) }
+                if !type.isAccessibilitySize { SettingsPicture(page: page, space: space, downloadRunning: download?.running == true).frame(width: 118, height: 58) }
             }
             // The fact goes below the name where both do not fit: large text, narrow tiles.
             ViewThatFits(in: .horizontal) {
@@ -48,7 +50,7 @@ struct SettingsTile: View {
         case .appearance: return AppearanceStore.shared.mode.title
         case .files: return "\(Int(model.tileSize)) pt"
         case .playback: return model.muteAllMedia ? "Muted" : nil
-        case .downloads: return model.downloads.badged(privately: model.inVault) ? "Busy" : nil
+        case .downloads: return nil
         case .storage: return space.map { Format.bytes($0.free) + " free" }
         case .security: return model.privacyTimeout.title
         case .backup: return model.center.privateBackup.map { $0.began.formatted(.relative(presentation: .named)) } ?? "None Yet"
@@ -57,18 +59,32 @@ struct SettingsTile: View {
     }
 }
 
+/// A badge may need attention without any transfer running. Keep that state visible but still.
+struct SettingsDownloadActivity: Equatable {
+    let running: Bool
+    let label: String?
+    init(_ summary: DownloadSummary) {
+        running = summary.running > 0
+        if summary.problems > 0 { label = "Needs Attention" }
+        else if running { label = "Downloading" }
+        else if summary.count > 0 { label = "Queued" }
+        else { label = nil }
+    }
+}
+
 /// The state of a page, drawn. Still pictures: only a download that really runs moves.
 private struct SettingsPicture: View {
     @EnvironmentObject private var model: AppModel
     let page: SettingsPage
     let space: StorageSpace?
+    let downloadRunning: Bool
     var body: some View {
         Group {
             switch page {
             case .appearance: Windows()
             case .files: Tiles(size: model.tileSize, tint: page.tint)
             case .playback: SoundBars(muted: model.muteAllMedia, tint: page.tint)
-            case .downloads: Arriving(busy: model.downloads.badged(privately: model.inVault), tint: page.tint)
+            case .downloads: Arriving(busy: downloadRunning, tint: page.tint)
             case .storage: Fullness(space: space, tint: page.tint)
             case .duplicates: Twins(tint: page.tint)
             case .security: Ripples(active: false, tint: page.tint, rings: 2).overlay { Image(systemName: "lock.fill").font(.title2.weight(.semibold)).foregroundStyle(page.tint) }

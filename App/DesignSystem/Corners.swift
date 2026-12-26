@@ -189,12 +189,13 @@ import FileManagerCore
             let centre = corners.places.centre(leading: leading, x: host.frame.minX, y: host.frame.minY, width: host.bounds.width,
                                                rightToLeft: host.effectiveUserInterfaceLayoutDirection == .rightToLeft)
             window.stand(at: CGPoint(x: centre.x, y: centre.y), glides: waiting == nil)
-            window.overrideUserInterfaceStyle = host.overrideUserInterfaceStyle
-            window.tintColor = host.tintColor
+            if window.overrideUserInterfaceStyle != host.overrideUserInterfaceStyle { window.overrideUserInterfaceStyle = host.overrideUserInterfaceStyle }
+            if window.tintColor != host.tintColor { window.tintColor = host.tintColor }
             let wanted = leading ? corners.place != nil : corners.lock
             // Hidden windows take no touches; the face fades by itself first.
-            window.isUserInteractionEnabled = Self.takesTouch(leading: leading, wanted: wanted, concealed: corners.concealed,
-                                                               suspended: !corners.suspensions.isEmpty, dragging: dragging, standing: corners.standing)
+            let takesTouch = Self.takesTouch(leading: leading, wanted: wanted, concealed: corners.concealed,
+                                             suspended: !corners.suspensions.isEmpty, dragging: dragging, standing: corners.standing)
+            if window.isUserInteractionEnabled != takesTouch { window.isUserInteractionEnabled = takesTouch }
             if window.isHidden { window.isHidden = false }
         }
         tell()
@@ -297,30 +298,6 @@ private struct CornerFace: View {
     private var identifier: String { side == .trailing ? "library.lock" : corners.place == .files ? "browser.files" : "explorer.browser" }
 }
 
-/// Put once behind the app's root view: finds the window and follows its size.
-struct CornerAnchor: UIViewRepresentable {
-    let model: AppModel
-    func makeUIView(context: Context) -> AnchorView { let view = AnchorView(); view.model = model; view.isUserInteractionEnabled = false; return view }
-    func updateUIView(_ view: AnchorView, context: Context) { view.model = model }
-
-    final class AnchorView: UIView {
-        var model: AppModel?
-        /// After the update that brings this view: making windows and telling the views who stands where during it makes SwiftUI
-        /// ask itself for what it is still working out.
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            Task { [weak self] in if let self, let window, let model { model.corners.windows.follow(model, in: window) } }
-        }
-        override func layoutSubviews() {
-            super.layoutSubviews(); arrange()
-            // Turning: once more when the system has done all of it.
-            window?.rootViewController?.transitionCoordinator?.animate(alongsideTransition: nil) { [weak self] _ in self?.arrange() }
-        }
-        override func safeAreaInsetsDidChange() { super.safeAreaInsetsDidChange(); arrange() }
-        private func arrange() { model?.corners.windows.arrange() }
-    }
-}
-
 // MARK: Leaving the place free
 
 extension Corners {
@@ -419,6 +396,8 @@ struct NavigationChrome<Items: ToolbarContent>: ViewModifier {
     private var keepsTrailing: Bool { corners.lock && (room.map { $0.trailing > 0 } ?? !insidePanel) }
     /// The system's Back button would stand under the browser corner.
     private var ownBack: Bool { keepsLeading && pushed }
+    /// A full-width sheet or cover can have a first page of its own. It is not the window’s ruler.
+    private var measuresRoot: Bool { !pushed && !insidePanel && !covers }
     /// Known by either sign: without Back nobody leaves the page.
     private var pushed: Bool { depth > 0 || (isPresented && !insidePanel && !covers) }
 
@@ -445,7 +424,7 @@ struct NavigationChrome<Items: ToolbarContent>: ViewModifier {
     }
     @ToolbarContentBuilder private var bar: some ToolbarContent {
         if keepsLeading {
-            ToolbarItem(placement: .topBarLeading) { CornerGap(side: .leading, measures: !pushed) }.sharedBackgroundVisibility(.hidden)
+            ToolbarItem(placement: .topBarLeading) { CornerGap(side: .leading, measures: measuresRoot) }.sharedBackgroundVisibility(.hidden)
         }
         if ownBack {
             ToolbarItem(placement: .topBarLeading) {
@@ -455,7 +434,7 @@ struct NavigationChrome<Items: ToolbarContent>: ViewModifier {
         }
         items
         if keepsTrailing {
-            ToolbarItem(placement: .topBarPinnedTrailing) { CornerGap(side: .trailing, measures: !pushed) }.sharedBackgroundVisibility(.hidden)
+            ToolbarItem(placement: .topBarPinnedTrailing) { CornerGap(side: .trailing, measures: measuresRoot) }.sharedBackgroundVisibility(.hidden)
         }
     }
 }
@@ -494,16 +473,7 @@ private struct CornerProbe: UIViewRepresentable {
         private var presented: Bool {
             var responder: UIResponder? = next
             while let current = responder {
-                if let controller = current as? UIViewController { return controller.presentingViewController != nil }
-                responder = current.next
-            }
-            return false
-        }
-        /// On its way in or already deeper than the first page: `depth` may not have been told yet.
-        private var pushed: Bool {
-            var responder: UIResponder? = next
-            while let current = responder {
-                if let bar = current as? UINavigationBar, (bar.items?.count ?? 0) > 1 { return true }
+                if let controller = current as? UIViewController, controller.presentingViewController != nil { return true }
                 responder = current.next
             }
             return false
@@ -513,7 +483,7 @@ private struct CornerProbe: UIViewRepresentable {
             guard let window, window.windowScene?.activationState == .foregroundActive else { return }
             var ancestor = superview
             while let view = ancestor, !(view is UINavigationBar) { ancestor = view.superview }
-            guard let bar = ancestor else { return }
+            guard let bar = ancestor as? UINavigationBar, (bar.items?.count ?? 0) <= 1 else { return }
             var moving: UIView? = bar
             while let view = moving {
                 if view.isHidden || view.alpha < 0.99 || !view.transform.isIdentity || view.layer.animation(forKey: "position") != nil { return }
@@ -521,7 +491,7 @@ private struct CornerProbe: UIViewRepresentable {
             }
             let frame = bar.convert(bar.bounds, to: window)
             // Only the window's own bar tells: not a sheet's (as wide as a narrow window, but lower), nor one beside a docked player.
-            guard frame.minX <= 1, frame.maxX >= window.bounds.width - 1, !presented, !pushed else { return }
+            guard frame.minX <= 1, frame.maxX >= window.bounds.width - 1, !presented else { return }
             let middle = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: window)
             let fromLeft = (side == .leading) == (bar.effectiveUserInterfaceLayoutDirection == .leftToRight)
             let inset = fromLeft ? middle.x : window.bounds.width - middle.x

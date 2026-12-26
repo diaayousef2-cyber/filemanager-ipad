@@ -6,7 +6,10 @@ extension Design {
     static var accent: Color { Color(uiColor: uiAccent) }
     static var uiAccent: UIColor { AppearanceStore.shared.accent.uiColor }
     /// Text and symbols on a fill of `accent` or a status color.
-    static let onAccent = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark && $0.accessibilityContrast == .high ? .black : .white })
+    static let onAccent = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .black : .white })
+    /// Supporting *words*, not disabled controls. Opaque on the app's light and dark panels,
+    /// including the tinted backgrounds, so their readability doesn't depend on what's behind them.
+    static let detailInk = Color(uiColor: Palette(light: 0x535B68, dark: 0xACB5C4, lightHigh: 0x343C49, darkHigh: 0xE1E6ED).uiColor)
 
     /// Behind everything, as the owner chose (`AppBackground`); a view that reads it follows. Pages lay their light on it (`pageBackground`).
     static var canvas: Color { Color(uiColor: uiCanvas) }

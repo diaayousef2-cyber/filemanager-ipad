@@ -30,25 +30,30 @@ struct BackupSettings: View {
         SettingsForm("Backup & Recovery") {
             Section {
                 last.setting("backup.last")
-                Button { choose(.backup) } label: { RowLabel("Back Up Private Library…", detail: "Choose a folder outside the app, such as a USB drive. An earlier backup there can be brought up to date.", symbol: "externaldrive.badge.plus") }
+                Button { choose(.backup) } label: { RowLabel("Back Up Private Library…", detail: "Save a copy outside the app, or choose an existing backup to update it.", symbol: "externaldrive.badge.plus") }
                     .shimmer(looking, radius: Design.Radius.control).disabled(looking)
                     .accessibilityIdentifier("settings.backup").setting("settings.backup")
-                if mainLibrary {
+                Button { guide = true } label: { RowLabel("How Backups Work", symbol: "questionmark", tint: Design.Topic.calm.color) }
+            } header: { Text("Encrypted Backup") } footer: {
+                Text("Keep your passcode. You’ll need it to restore on an iPad or open the backup in the Windows recovery tool.")
+                    .foregroundStyle(Design.detailInk)
+            }
+            if mainLibrary {
+                Section("Restore") {
                     Button {
                         question = Confirmation("Reset both private libraries?",
                                                 message: "Restoring replaces everything in both private libraries, including files, Recently Deleted, passcodes and unfinished transfers. This cannot be undone. Public files and app preferences stay. Keep a separate backup first. Enough free space for the restored copy is required.",
                                                 action: "Choose Backup…") { choose(.restore) }
-                    } label: { RowLabel("Restore from a Backup…", detail: "Replaces what is in the library now.", symbol: "arrow.counterclockwise", destructive: true) }
+                    } label: { RowLabel("Restore from a Backup…", detail: "Replaces both private libraries. Your public files stay as they are.", symbol: "arrow.counterclockwise", destructive: true) }
                         .accessibilityIdentifier("settings.restore").setting("settings.restore")
                 }
-                Button { guide = true } label: { RowLabel("How Backups Work", symbol: "questionmark", tint: Design.Topic.calm.color) }
-            } footer: { Text("A backup stays encrypted. It opens with your passcode on any iPad and in the Windows recovery tool.") }
-            Section {
+            }
+            Section("Unencrypted Export") {
                 Button {
                     question = Confirmation("Create an unencrypted copy of the entire library?",
                                             message: "Every file and folder is copied to a new folder you choose, readable without a passcode. The encrypted originals stay in your library.",
                                             action: "Choose Export Location…", destructive: false) { choose(.export) }
-                } label: { RowLabel("Export Without Encryption…", symbol: "lock.open", tint: Design.Topic.calm.color) }
+                } label: { RowLabel("Export Without Encryption…", detail: "Makes a readable copy. Your encrypted originals stay here.", symbol: "lock.open", tint: Design.Topic.calm.color) }
                     .setting("backup.export")
             }
         }
@@ -87,7 +92,7 @@ struct BackupSettings: View {
 
     private var last: some View {
         let note = model.center.privateBackup
-        var detail = "None is known here. Without one, a lost or broken iPad takes these files with it."
+        var detail = "No backup is recorded on this iPad. Make one to protect your files if this iPad is lost or damaged."
         if let note {
             detail = "In “" + note.folder + "”"
             if let since { detail += since.files == 0 ? ". Nothing new since then." : ". " + Format.count(since.files, "new file") + " since then (" + Format.bytes(since.bytes) + ")." }

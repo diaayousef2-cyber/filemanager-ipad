@@ -101,6 +101,13 @@ import FileManagerCore
         for style in [UIUserInterfaceStyle.light, .dark] {
             for (level, needed) in [(UIAccessibilityContrast.normal, 4.5), (.high, 7.0)] {
                 let traits = UITraitCollection { $0.userInterfaceStyle = style; $0.accessibilityContrast = level }
+                let ink = UIColor(Design.detailInk).resolvedColor(with: traits)
+                for background in AppBackground.allCases {
+                    for ground in [background.shades.canvas, background.shades.panel, background.shades.inset] {
+                        XCTAssertGreaterThanOrEqual(contrast(ink, ground.resolvedColor(with: traits)), needed,
+                                                    "Supporting copy on \(background), \(style.rawValue)/\(level.rawValue)")
+                    }
+                }
                 for accent in AccentChoice.allCases {
                     let color = accent.uiColor.resolvedColor(with: traits)
                     // On the app's own pages and cards, whichever background is chosen; the system's gray is under none of its text.
@@ -110,10 +117,27 @@ import FileManagerCore
                             XCTAssertGreaterThanOrEqual((ratio * 100).rounded() / 100, needed, "\(accent) as text on the \(place) of \(background), \(style.rawValue)/\(level.rawValue)")
                         }
                     }
-                    XCTAssertGreaterThanOrEqual(contrast(color, UIColor(Design.onAccent).resolvedColor(with: traits)), 3, "\(accent) under text")
+                    XCTAssertGreaterThanOrEqual(contrast(color, UIColor(Design.onAccent).resolvedColor(with: traits)), needed, "\(accent) under text")
                 }
             }
         }
+    }
+
+    func testDownloadSettingsOnlyAnimatesAnActualTransfer() {
+        var summary = DownloadSummary()
+        XCTAssertNil(SettingsDownloadActivity(summary).label)
+        XCTAssertFalse(SettingsDownloadActivity(summary).running)
+        summary.count = 2
+        XCTAssertEqual(SettingsDownloadActivity(summary).label, "Queued")
+        XCTAssertFalse(SettingsDownloadActivity(summary).running)
+        summary.problems = 1
+        XCTAssertEqual(SettingsDownloadActivity(summary).label, "Needs Attention")
+        XCTAssertFalse(SettingsDownloadActivity(summary).running)
+        summary.running = 1
+        XCTAssertEqual(SettingsDownloadActivity(summary).label, "Needs Attention")
+        XCTAssertTrue(SettingsDownloadActivity(summary).running)
+        summary.problems = 0
+        XCTAssertEqual(SettingsDownloadActivity(summary).label, "Downloading")
     }
 
     // MARK: Passcode entry

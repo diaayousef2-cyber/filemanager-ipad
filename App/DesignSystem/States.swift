@@ -8,9 +8,11 @@ struct StatePicture: View {
     @ScaledMetric(relativeTo: .title) private var scaled: CGFloat = 84
     private var side: CGFloat { min(scaled, 96) }
     @State private var landed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var spread: Bool { reduceMotion || landed }
     var body: some View {
         ZStack {
-            Ripples(active: false, tint: tint).scaleEffect(landed ? 1 : 0.6).opacity(landed ? 1 : 0)
+            Ripples(active: false, tint: tint).scaleEffect(spread ? 1 : 0.6).opacity(landed ? 1 : 0)
                 .animation(Design.Motion.resolved(Design.Motion.settle), value: landed)
             sheet(x: -0.86, y: -0.42, turn: -14, size: 0.42)
             sheet(x: 0.88, y: -0.30, turn: 12, size: 0.36, after: 0.06)
@@ -25,21 +27,21 @@ struct StatePicture: View {
         Image(systemName: symbol)
             .font(.system(size: side * 0.42, weight: .semibold)).symbolRenderingMode(.hierarchical)
             .foregroundStyle(tint)
-            .symbolEffect(.bounce, value: landed)
+            .symbolEffect(.bounce, value: reduceMotion ? false : landed)
             .frame(width: side, height: side)
             .background { StatePlate(tint: tint, radius: side * 0.3) }
             .elevation(.floating)
-            .scaleEffect(landed ? 1 : 0.8)
+            .scaleEffect(spread ? 1 : 0.8)
     }
     private func sheet(x: CGFloat, y: CGFloat, turn: Double, size: CGFloat, after delay: Double = 0) -> some View {
-        let spread: CGFloat = landed ? 1 : 0.3
+        let amount: CGFloat = spread ? 1 : 0.3
         let shape = RoundedRectangle(cornerRadius: side * size * 0.24, style: .continuous)
         return shape.fill(tint.opacity(0.13))
             .overlay { shape.strokeBorder(tint.opacity(0.28), lineWidth: 1) }
             .frame(width: side * size, height: side * size * 1.2)
-            .rotationEffect(.degrees(landed ? turn : 0))
-            .offset(x: side * x * spread, y: side * y * spread)
-            .animation(Design.Motion.resolved(Design.Motion.pop).delay(delay), value: landed)
+            .rotationEffect(.degrees(spread ? turn : 0))
+            .offset(x: side * x * amount, y: side * y * amount)
+            .animation(reduceMotion ? Design.Motion.fade : Design.Motion.pop.delay(delay), value: landed)
     }
 }
 private struct StatePlate: View {
@@ -173,7 +175,7 @@ struct LoadingState: View {
     var body: some View {
         VStack(spacing: Design.Space.m) {
             // Do not mount spinning views during the delay. One moving indicator per real wait.
-            ZStack { if shown { Ripples(); ProgressRing(size: 34) } }.frame(width: 92, height: 92)
+            ZStack { if shown { Ripples(active: false); ProgressRing(size: 34) } }.frame(width: 92, height: 92)
             if let text { Text(text).font(.subheadline).foregroundStyle(.secondary) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
