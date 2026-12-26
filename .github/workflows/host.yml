@@ -8,7 +8,7 @@ on:
         description: Host checks to run
         type: choice
         default: all
-        options: [all, host-package, downloads, downloads-retry, package, package-retry, repeatmovie, browserjs, shieldjs, tooling]
+        options: [all, host-package, downloads, downloads-retry, package, package-retry, package-scale, repeatmovie, browserjs, shieldjs, tooling]
 permissions:
   contents: read
 concurrency:
@@ -44,6 +44,7 @@ jobs:
               exit "$status"
               ;;
             package-retry) python3 scripts/host-swift-check.py --only tests --part "LibraryOperationsTests|OperationSupportTests" --jobs 3 ;;
+            package-scale) FM_LARGE_LIBRARY=1 python3 scripts/host-swift-check.py --only tests --part testMoreThanHalfAMillionFilesAreListedSearchedAndCounted --jobs 3 ;;
             package|repeatmovie|browserjs|shieldjs|tooling) python3 scripts/check.py --require-all --only "$CHECK_SCOPE" ;;
             *) echo "Unknown host check scope" >&2; exit 2 ;;
           esac
