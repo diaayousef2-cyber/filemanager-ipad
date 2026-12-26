@@ -186,7 +186,16 @@ final class LibraryOperationsTests: XCTestCase {
         let identity = try XCTUnwrap(item.identity)
         let revision = PublicFileRevision(identity: identity, size: item.size, modified: item.modified)
         let url = try store.fileURL(path)
-        XCTAssertTrue(revision.matches(url))
+        XCTAssertTrue(revision.matches(url), "A freshly listed file must match its on-disk revision")
+        let walked = try await store.allFiles()
+        let same = try XCTUnwrap(walked.first { $0.path == path })
+        XCTAssertEqual(same.identity, identity, "Folder view and recursive inventory must identify the same file")
+        XCTAssertEqual(same.modified, item.modified, "Both views must record exactly the same modification time")
+        // A same-sized edit still changes the revision. Set a definite mtime so the
+        // assertion doesn't depend on a particular filesystem's timestamp resolution.
+        try Data("new".utf8).write(to: url)
+        try FileManager.default.setAttributes([.modificationDate: item.modified.addingTimeInterval(20)], ofItemAtPath: url.path)
+        XCTAssertFalse(revision.matches(url), "Matching byte length is not enough")
         try Data("changed".utf8).write(to: url)
         do { _ = try await store.moveToTrash([path], expected: [path: revision]); XCTFail("Moved a changed file") }
         catch { XCTAssertTrue(isConflict(error)) }
@@ -213,6 +222,8 @@ final class LibraryOperationsTests: XCTestCase {
         let targetRev = try revision(target), keptRev = try revision(keeper)
         let guarding = [target: (path: keeper, revision: keptRev)]
         let keeperURL = try store.fileURL(keeper), targetURL = try store.fileURL(target)
+        XCTAssertTrue(targetRev.matches(targetURL), "Unchanged recursive target revision")
+        XCTAssertTrue(keptRev.matches(keeperURL), "Unchanged recursive keeper revision")
         try Data("replacement, not the original".utf8).write(to: keeperURL)
         do {
             _ = try await store.moveToTrash([target], expected: [target: targetRev], keeping: guarding)
@@ -230,6 +241,7 @@ final class LibraryOperationsTests: XCTestCase {
         let validEntry = try await store.list().first { $0.path == valid }
         let kept = try XCTUnwrap(validEntry)
         let current = PublicFileRevision(identity: try XCTUnwrap(kept.identity), size: kept.size, modified: kept.modified)
+        XCTAssertTrue(current.matches(try store.fileURL(valid)), "Unchanged folder-list keeper revision")
         let moved = try await store.moveToTrash([target], expected: [target: targetRev], keeping: [target: (valid, current)])
         XCTAssertEqual(moved.count, 1)
         XCTAssertEqual(try Data(contentsOf: store.fileURL(valid)), bytes)
@@ -382,13 +394,18 @@ final class LibraryOperationsTests: XCTestCase {
         let store = try await publicStore()
         let broken = scratch.appendingPathComponent("Trash/" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: broken, withIntermediateDirectories: true)
-        try FileManager.default.setAttributes([.creationDate: Date().addingTimeInterval(-3 * 86_400)], ofItemAtPath: broken.path)
         let uncertain = scratch.appendingPathComponent("Trash/" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: uncertain, withIntermediateDirectories: true)
         for name in [".first", ".second"] { try Data("keep".utf8).write(to: uncertain.appendingPathComponent(name)) }
-        try FileManager.default.setAttributes([.creationDate: Date().addingTimeInterval(-3 * 86_400)], ofItemAtPath: uncertain.path)
-        let removed = try await store.purgeTrash(olderThan: .distantPast)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: uncertain.path).count, 2)
+        // Birth times cannot be backdated on every filesystem. Advance the clock of
+        // the real purge instead, checking both sides of its one-day orphan grace.
+        let now = Date()
+        let fresh = try await store.purgeTrash(olderThan: .distantPast, now: now)
+        XCTAssertEqual(fresh, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: broken.path))
+        let removed = try await store.purgeTrash(olderThan: .distantPast, now: now.addingTimeInterval(3 * 86_400))
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: uncertain.path)), [".first", ".second"])
+        for name in [".first", ".second"] { XCTAssertEqual(try Data(contentsOf: uncertain.appendingPathComponent(name)), Data("keep".utf8)) }
         XCTAssertEqual(removed, 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: broken.path))
 

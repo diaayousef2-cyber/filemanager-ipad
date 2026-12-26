@@ -43,12 +43,13 @@ int fm_download_object(const char *path, FMDownloadObject *out) {
     out->bytes = s.st_size; out->directory = S_ISDIR(s.st_mode);
 #elif defined(__linux__)
     struct statx s;
-    unsigned int required = STATX_TYPE | STATX_INO | STATX_SIZE | STATX_BTIME;
+    unsigned int required = STATX_TYPE | STATX_INO | STATX_SIZE | STATX_BTIME | STATX_MTIME;
     if (statx(AT_FDCWD, path, AT_SYMLINK_NOFOLLOW, required, &s) != 0) return errno;
     if ((s.stx_mask & required) != required) return ENOTSUP;
     if ((!S_ISREG(s.stx_mode) && !S_ISDIR(s.stx_mode)) || s.stx_size > INT64_MAX) return EINVAL;
     out->device = makedev(s.stx_dev_major, s.stx_dev_minor); out->inode = s.stx_ino;
     out->birth_seconds = s.stx_btime.tv_sec; out->birth_nanos = s.stx_btime.tv_nsec;
+    out->modified_seconds = s.stx_mtime.tv_sec; out->modified_nanos = s.stx_mtime.tv_nsec;
     out->bytes = (int64_t)s.stx_size; out->directory = S_ISDIR(s.stx_mode);
 #elif defined(_WIN32)
     return fm_windows_object(path, out);

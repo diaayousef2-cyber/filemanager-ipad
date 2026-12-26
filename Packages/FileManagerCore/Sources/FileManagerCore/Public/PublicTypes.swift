@@ -47,12 +47,17 @@ public struct PublicFileRevision: Equatable, Sendable {
     }
     public func matches(_ url: URL) -> Bool {
         if let observation { return observation.describes(identity, size: size, modified: modified) && observation.matches(url) }
+        #if os(Linux)
+        guard let current = PublicFileIdentity.linuxMetadata(url), !current.folder else { return false }
+        return current.identity == identity && current.size == size && current.modified == modified
+        #else
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
               attributes[.type] as? FileAttributeType == .typeRegular,
               PublicFileIdentity(attributes: attributes) == identity,
               (attributes[.size] as? NSNumber)?.int64Value == size,
               attributes[.modificationDate] as? Date == modified else { return false }
         return true
+        #endif
     }
 }
 

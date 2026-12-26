@@ -26,6 +26,11 @@ typedef struct {
     int64_t birth_seconds, bytes;
     uint32_t birth_nanos;
     int directory;
+#if defined(__linux__)
+    // Linux directory entries and later destructive checks must use the same statx clock.
+    int64_t modified_seconds;
+    uint32_t modified_nanos;
+#endif
 } FMDownloadObject;
 int fm_download_object(const char *path, FMDownloadObject *out);
 int fm_download_publish_in(const char *from, const char *directory, const char *name,

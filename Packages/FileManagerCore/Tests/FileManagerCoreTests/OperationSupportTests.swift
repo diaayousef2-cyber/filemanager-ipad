@@ -138,8 +138,20 @@ final class OperationSupportTests: XCTestCase {
         XCTAssertEqual(folders.map(\.path), ["Pictures/Trips"])
         let found = try await store.searchFolders("bea")
         XCTAssertEqual(found.map(\.path), ["Pictures/Trips/Beach"])
-        let taken = try await store.existingNames(["A.TXT", "b.txt", "../x"], in: "Pictures")
-        XCTAssertEqual(taken, ["A.TXT": "a.txt"], "the file system compares without case and reports the real name; invalid names never match")
+        let alternate = try store.fileURL("Pictures/A.TXT")
+        // Probe the actual fixture volume rather than assuming a platform-wide default.
+        let existingAlias = FileManager.default.fileExists(atPath: alternate.path)
+        let namesToCheck = ["a.txt", "A.TXT", "b.txt", "../x"]
+        let taken = try await store.existingNames(namesToCheck, in: "Pictures")
+        XCTAssertEqual(taken, existingAlias ? ["a.txt": "a.txt", "A.TXT": "a.txt"] : ["a.txt": "a.txt"],
+                       "Report the on-disk name for real matches only (alternate spelling resolves: \(existingAlias))")
+        if !existingAlias {
+            // A case-sensitive volume can hold both; neither may be reported as the other.
+            try Data("second".utf8).write(to: alternate, options: .withoutOverwriting)
+            let separate = try await store.existingNames(namesToCheck, in: "Pictures")
+            XCTAssertEqual(separate, ["a.txt": "a.txt", "A.TXT": "A.TXT"])
+            try FileManager.default.removeItem(at: alternate)
+        }
         let ids = try await store.moveToTrash(["Pictures/a.txt"])
         var count = await store.trashedCount()
         XCTAssertEqual(count, 1)

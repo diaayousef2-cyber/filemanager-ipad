@@ -62,18 +62,30 @@ extension PublicStore {
         try Task.checkCancellation()
         return parts.flatMap { $0 }
     }
+    private typealias ListedFields = (identity: PublicFileIdentity?, size: Int64, modified: Date?)
+    /// Preserve prefetched metadata on Apple and Windows. Linux's statx birth time and mtime
+    /// must come from the same snapshot used by subsequent identity and revision checks.
+    private static func listedFields(_ url: URL, folder: Bool, _ prefetched: @autoclosure () -> ListedFields) -> ListedFields? {
+        #if os(Linux)
+        guard let current = PublicFileIdentity.linuxMetadata(url), current.folder == folder else { return nil }
+        return (current.identity, current.size, current.modified)
+        #else
+        return prefetched()
+        #endif
+    }
     /// Finder/Files can rename a sibling between enumeration and stat; a single unavailable
     /// file must not blank the whole folder.
     private static func entry(_ url: URL, in folder: String, keys: Set<URLResourceKey>) -> PublicEntry? {
         guard let v = try? url.resourceValues(forKeys: keys), v.isSymbolicLink != true, v.isDirectory == true || v.isRegularFile == true else { return nil }
         let name = url.lastPathComponent, isFolder = v.isDirectory == true
         guard (try? PathPolicy.existing(name)) != nil, !isFolder || !name.hasPrefix(".FileManager-") || !VaultStore.isManagedStage(url) else { return nil }
-        let identity = PublicFileIdentity.read(url), kind = isFolder ? FileKind.folder : FileKind(extension: url.pathExtension)
-        var entry = PublicEntry(path: join(folder, name), name: name, folder: isFolder, size: isFolder ? 0 : Int64(v.fileSize ?? 0),
-                                modified: v.contentModificationDate ?? .distantPast, anchor: folder.isEmpty && isAnchor(name), created: v.creationDate,
-                                childCount: isFolder ? visibleChildren(url, identity: identity, modified: v.contentModificationDate) : nil,
+        guard let fields = listedFields(url, folder: isFolder, (PublicFileIdentity.read(url), Int64(v.fileSize ?? 0), v.contentModificationDate)) else { return nil }
+        let kind = isFolder ? FileKind.folder : FileKind(extension: url.pathExtension)
+        var entry = PublicEntry(path: join(folder, name), name: name, folder: isFolder, size: isFolder ? 0 : fields.size,
+                                modified: fields.modified ?? .distantPast, anchor: folder.isEmpty && isAnchor(name), created: v.creationDate,
+                                childCount: isFolder ? visibleChildren(url, identity: fields.identity, modified: fields.modified) : nil,
                                 thumbnail: ItemAttributes.thumbnail(at: url.path, video: kind == .video, image: kind == .image),
-                                identity: identity, annotation: ItemAttributes.annotation(at: url.path))
+                                identity: fields.identity, annotation: ItemAttributes.annotation(at: url.path))
         #if canImport(Darwin)
         entry.added = v.addedToDirectoryDate
         #endif
@@ -107,14 +119,23 @@ extension PublicStore {
     public nonisolated func existingNames(_ names: [String], in folder: String) async throws -> [String: String] {
         let directory = try folderURL(folder)
         var taken: [String: String] = [:]
-        var present: [String: String]?
+        var present: [String: String]?, ambiguous = Set<String>()
         for name in names where !name.contains("/") && (try? PathPolicy.existing(name)) != nil {
             guard FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).path) else { continue }
             if present == nil {
                 let listed = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-                present = Dictionary(listed.map { (Self.fileSystemKey($0), $0) }, uniquingKeysWith: { first, _ in first })
+                var indexed: [String: String] = [:]
+                indexed.reserveCapacity(listed.count)
+                for actual in listed {
+                    let key = Self.fileSystemKey(actual)
+                    if indexed.updateValue(actual, forKey: key) != nil { ambiguous.insert(key) }
+                }
+                present = indexed
             }
-            taken[name] = present?[Self.fileSystemKey(name)] ?? name
+            let key = Self.fileSystemKey(name)
+            // On a case-sensitive volume both spellings may exist. The path actually
+            // resolved above, so never return a different sibling from the folded index.
+            taken[name] = ambiguous.contains(key) ? name : (present?[key] ?? name)
         }
         return taken
     }
@@ -216,11 +237,11 @@ extension PublicStore {
             let annotation = annotationQuery == nil ? nil : ItemAttributes.annotation(at: url.path)
             let matches = nameFilter(name) || (annotationQuery.map { annotation?.note.map($0.matches) == true } ?? false)
             if type == .typeDirectory {
-                if wantFolders, matches {
-                    result.append(PublicEntry(path: path, name: name, folder: true, size: 0, modified: attributes[.modificationDate] as? Date ?? .distantPast,
+                if wantFolders, matches, let fields = Self.listedFields(url, folder: true, (PublicFileIdentity(attributes: attributes), 0, attributes[.modificationDate] as? Date)) {
+                    result.append(PublicEntry(path: path, name: name, folder: true, size: 0, modified: fields.modified ?? .distantPast,
                                               anchor: !path.contains("/") && Self.isAnchor(name), created: attributes[.creationDate] as? Date,
-                                              childCount: details ? Self.visibleChildren(url, identity: PublicFileIdentity(attributes: attributes), modified: attributes[.modificationDate] as? Date) : nil,
-                                              identity: PublicFileIdentity(attributes: attributes), annotation: annotation))
+                                              childCount: details ? Self.visibleChildren(url, identity: fields.identity, modified: fields.modified) : nil,
+                                              identity: fields.identity, annotation: annotation))
                     if result.count >= limit { break }
                 }
                 // App-saved adaptive streams behave as one playable item rather
@@ -233,18 +254,20 @@ extension PublicStore {
                     let manifestAnnotation = annotationQuery == nil ? nil : ItemAttributes.annotation(at: file.path)
                     let manifestMatches = annotationQuery.map { manifestAnnotation?.note.map($0.matches) == true } ?? false
                     guard files, matches || nameFilter(manifest) || manifestMatches,
-                          let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .creationDateKey]) else { continue }
-                    result.append(PublicEntry(path: path + "/" + manifest, name: manifest, folder: false, size: Int64(values.fileSize ?? 0),
-                                              modified: values.contentModificationDate ?? .distantPast, anchor: false, created: values.creationDate,
-                                              thumbnail: details ? ItemAttributes.thumbnail(at: file.path, video: true) : nil, identity: PublicFileIdentity.read(file), annotation: manifestAnnotation))
+                          let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey, .creationDateKey]),
+                          let fields = Self.listedFields(file, folder: false, (PublicFileIdentity.read(file), Int64(values.fileSize ?? 0), values.contentModificationDate)) else { continue }
+                    result.append(PublicEntry(path: path + "/" + manifest, name: manifest, folder: false, size: fields.size,
+                                              modified: fields.modified ?? .distantPast, anchor: false, created: values.creationDate,
+                                              thumbnail: details ? ItemAttributes.thumbnail(at: file.path, video: true) : nil, identity: fields.identity, annotation: manifestAnnotation))
                     if result.count >= limit { break }
                 }
                 continue
             }
-            guard files, type == .typeRegular, matches else { continue }
-            result.append(PublicEntry(path: path, name: name, folder: false, size: (attributes[.size] as? NSNumber)?.int64Value ?? 0,
-                                      modified: attributes[.modificationDate] as? Date ?? .distantPast, anchor: false, created: attributes[.creationDate] as? Date,
-                                      thumbnail: details ? ItemAttributes.thumbnail(at: url.path, video: FileKind(extension: ExplorerArrangement.pathExtension(name)) == .video, image: FileKind(extension: ExplorerArrangement.pathExtension(name)) == .image) : nil, identity: PublicFileIdentity(attributes: attributes), annotation: annotation))
+            guard files, type == .typeRegular, matches,
+                  let fields = Self.listedFields(url, folder: false, (PublicFileIdentity(attributes: attributes), (attributes[.size] as? NSNumber)?.int64Value ?? 0, attributes[.modificationDate] as? Date)) else { continue }
+            result.append(PublicEntry(path: path, name: name, folder: false, size: fields.size,
+                                      modified: fields.modified ?? .distantPast, anchor: false, created: attributes[.creationDate] as? Date,
+                                      thumbnail: details ? ItemAttributes.thumbnail(at: url.path, video: FileKind(extension: ExplorerArrangement.pathExtension(name)) == .video, image: FileKind(extension: ExplorerArrangement.pathExtension(name)) == .image) : nil, identity: fields.identity, annotation: annotation))
             if result.count >= limit { break }
         }
         return result

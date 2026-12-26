@@ -30,10 +30,10 @@ public struct PublicFileIdentity: Codable, Hashable, Sendable {
     private init(device: UInt64, inode: UInt64, created: Date) {
         self.device = device; self.inode = inode; self.created = created
     }
-    public static func read(_ url: URL) -> Self? {
-        #if os(Linux)
-        // Foundation on some Linux filesystems reports ctime as creationDate.
-        // statx's real birth time survives a rename, as APFS creation dates do.
+    #if os(Linux)
+    /// One no-follow statx snapshot. Foundation creationDate can be ctime on Linux;
+    /// combining its identity or clock with this one makes untouched files look replaced.
+    static func linuxMetadata(_ url: URL) -> (identity: PublicFileIdentity?, size: Int64, modified: Date?, folder: Bool)? {
         var native = FMDownloadObject()
         let result = url.withUnsafeFileSystemRepresentation { path in
             guard let path else { return Int32(-1) }
@@ -41,11 +41,24 @@ public struct PublicFileIdentity: Codable, Hashable, Sendable {
         }
         if result == 0, native.inode != 0 {
             let created = Date(timeIntervalSince1970: Double(native.birth_seconds) + Double(native.birth_nanos) / 1_000_000_000)
-            return Self(device: native.device, inode: native.inode, created: created)
+            let modified = Date(timeIntervalSince1970: Double(native.modified_seconds) + Double(native.modified_nanos) / 1_000_000_000)
+            return (Self(device: native.device, inode: native.inode, created: created), native.bytes, modified, native.directory != 0)
         }
-        #endif
+        // Keep the existing Foundation fallback on filesystems without a birth time.
+        // All callers use this same representation, including the later revision check.
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let type = attrs[.type] as? FileAttributeType, type == .typeRegular || type == .typeDirectory,
+              let size = (attrs[.size] as? NSNumber)?.int64Value else { return nil }
+        return (Self(attributes: attrs), size, attrs[.modificationDate] as? Date, type == .typeDirectory)
+    }
+    #endif
+    public static func read(_ url: URL) -> Self? {
+        #if os(Linux)
+        return linuxMetadata(url)?.identity
+        #else
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
         return Self(attributes: attributes)
+        #endif
     }
 }
 public struct PlaylistReference: Codable, Hashable, Sendable {

@@ -156,6 +156,11 @@ extension PublicStore {
     /// Removes items deleted before `date`, and incomplete entries left by an interruption.
     @discardableResult
     public nonisolated func purgeTrash(olderThan date: Date, albums: [FileAlbum] = [], didPurge: AlbumPurge? = nil) async throws -> Int {
+        try await purgeTrash(olderThan: date, now: Date(), albums: albums, didPurge: didPurge)
+    }
+    // An orphan's one-day grace period is independent of the user's normal trash-retention cutoff.
+    nonisolated func purgeTrash(olderThan date: Date, now: Date, albums: [FileAlbum] = [], didPurge: AlbumPurge? = nil) async throws -> Int {
+        let orphanCutoff = now.addingTimeInterval(-86_400)
         let fm = FileManager.default
         guard fm.fileExists(atPath: trashRoot.path) else { return 0 }
         try checkTrashRoot()
@@ -168,9 +173,13 @@ extension PublicStore {
                 // cannot be told apart is kept rather than risk deleting a file.
                 let container = trashRoot.appendingPathComponent(name)
                 guard let contents = try? fm.contentsOfDirectory(atPath: container.path),
-                      contents.allSatisfy({ $0 == ".record" }),
-                      let created = try? container.resourceValues(forKeys: [.creationDateKey]).creationDate,
-                      created < Date().addingTimeInterval(-86_400) else { continue }
+                      contents.allSatisfy({ $0 == ".record" }) else { continue }
+                #if os(Linux)
+                let created = PublicFileIdentity.read(container)?.created
+                #else
+                let created = try? container.resourceValues(forKeys: [.creationDateKey]).creationDate
+                #endif
+                guard let created, created < orphanCutoff else { continue }
                 expired.append(id)
             }
         }
