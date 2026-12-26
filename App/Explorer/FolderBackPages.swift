@@ -19,6 +19,7 @@ import FileManagerCore
         var grouped: Bool
         var kindOrder: KindOrder
         var libraryRoot: Bool
+        var hiddenFiles: Bool = false
     }
     struct Page { var entries: [ExplorerEntry]; var artwork: [String: ExplorerEntry] }
     private var pages: [(Key, Page)] = []
@@ -26,7 +27,13 @@ import FileManagerCore
     func artwork(_ key: Key) -> [String: ExplorerEntry] { pages.last { $0.0 == key }?.1.artwork ?? [:] }
     func remember(_ entries: [ExplorerEntry], artwork: [String: ExplorerEntry] = [:], at key: Key) {
         objectWillChange.send()
-        let rows = Array(entries.prefix(Self.entryLimit))
+        // A setting change can race the listing's asynchronous reload. Never remember rows just
+        // hidden under the new policy. Inspect only this bounded page, never the entire listing.
+        let prefix = entries.prefix(Self.entryLimit)
+        let rows: [ExplorerEntry]
+        if !key.hiddenFiles, case .folder(.publicFolder) = key.place {
+            rows = prefix.filter { !$0.name.hasPrefix(".") }
+        } else { rows = Array(prefix) }
         pages.removeAll { $0.0 == key }
         // The saved page holds at most 48 rows. Probe those keys, never scan the full listing's artwork on navigation.
         var covers: [String: ExplorerEntry] = [:]
@@ -62,7 +69,7 @@ import FileManagerCore
 extension AppModel {
     private func previewKey(_ context: String, title: String, place: DropTarget, root: Bool) -> FolderBackPages.Key {
         .init(origin: fileInteractionSession, session: privateAlbumSession, revision: albumFilesystemRevision,
-              context: context, place: place, title: title, sort: sort, ascending: ascending, grouped: groupByKind, kindOrder: kindOrder, libraryRoot: root)
+              context: context, place: place, title: title, sort: sort, ascending: ascending, grouped: groupByKind, kindOrder: kindOrder, libraryRoot: root, hiddenFiles: showHiddenFiles)
     }
     var parentPageKey: FolderBackPages.Key? {
         guard !obscured, !settingsShown, let target = swipeBackTarget, let step = place.path.dropLast().last, let place = step.target else { return nil }
@@ -93,8 +100,7 @@ extension AppModel {
                 ranks = key.sort == .manual ? try await folderOrder.ranks(folder: parent?.uuidString ?? "", entries: rows, vault: vault, session: session) : [:]
             case .publicFolder(let path):
                 let directory = path.isEmpty ? publicStore.root : try publicStore.fileURL(path)
-                let hidden = showHiddenFiles
-                rows = try await BackgroundWork.run { try Self.samplePublicPage(directory, path: path, limit: cap, hidden: hidden) }
+                rows = try await BackgroundWork.run { try Self.samplePublicPage(directory, path: path, limit: cap, hidden: key.hiddenFiles) }
                 ranks = key.sort == .manual ? try await folderOrder.ranks(folder: path, entries: rows, vault: nil) : [:]
             }
             let sorted = try await BackgroundWork.run {
@@ -122,6 +128,7 @@ extension AppModel {
                   (try? PathPolicy.existing(url.lastPathComponent)) != nil else { continue }
             let name = url.lastPathComponent, id = path.isEmpty ? name : path + "/" + name
             let isFolder = attrs.isDirectory == true
+            guard (hidden || !name.hasPrefix(".")), !isFolder || !PublicStore.isManagedStage(url) else { continue }
             result.append(ExplorerEntry(id: id, name: name, kind: isFolder ? .folder : FileKind(extension: url.pathExtension),
                 size: Int64(attrs.fileSize ?? 0), modified: attrs.contentModificationDate ?? .distantPast,
                 anchor: isFolder && path.isEmpty && FolderSequence.anchors.contains(name), publicPath: id,

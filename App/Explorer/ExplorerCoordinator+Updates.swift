@@ -8,6 +8,7 @@ extension ExplorerCoordinator {
         updating = true; defer { updating = false }
         let old = state
         let boundary = old.style.session != new.style.session || Self.library(old.context) != Self.library(new.context)
+            || old.showsHiddenFiles != new.showsHiddenFiles
         let hidden = new.style.obscured || !new.style.presentationVisible
         let elsewhere = old.context != new.context
         // Another place, a lock or a cover ends a change of size where it stands.
@@ -49,7 +50,7 @@ extension ExplorerCoordinator {
             collectionView.setContentOffset(CGPoint(x: 0, y: -collectionView.adjustedContentInset.top), animated: false)
             followScroll()
         }
-        if follow(new.sizing) { return }
+        if !hidden, !boundary, follow(new.sizing) { return }
         if new.listing.context == new.context, !shown.arrived { arrive() }
         else if shown.arrived, new.listing.context == new.context { change(); if !prefetchTokens.isEmpty { checkPrefetches() } }
         else if geometry != new.geometry || shown.layout != new.layout {

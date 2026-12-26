@@ -52,6 +52,7 @@ private struct ExplorerCanvas: View {
         state.sizing = model.sizing
         state.background = AppearanceStore.shared.background
         state.holdPicks = model.holdPicks
+        state.showsHiddenFiles = model.showHiddenFiles
         state.context = model.listingContext
         state.trail = model.breadcrumbs.map(\.id)
         state.depth = model.source.path.count

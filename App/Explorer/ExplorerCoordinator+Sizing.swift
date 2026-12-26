@@ -169,11 +169,21 @@ extension ExplorerCoordinator {
         if live.fingers { Task { [weak self] in if let self, self.resizing == nil { self.update(self.state) } } }
     }
     /// Ends it without a movement: another place, a lock, a cover.
-    func dropResizing() {
-        guard resizing != nil else { return }
+    func dropResizing(applyWaitingRows: Bool = false) {
+        guard let live = resizing else { return }
         rest(); resizing = nil; pinchDone = true; reach()
         collectionView.panGestureRecognizer.isEnabled = !holding
         collectionView.collectionViewLayout.invalidateLayout()
+        // A finger pinch kept the old rows alive while a new listing was delivered. Once
+        // UIKit cancels that pinch there may be no further SwiftUI update to install them.
+        if applyWaitingRows, live.fingers {
+            Task { [weak self] in
+                guard let self, self.container != nil, self.resizing == nil, !self.model.windowClosed,
+                      self.state.context == self.model.listingContext,
+                      self.state.style.session == self.model.presentationID else { return }
+                self.update(self.state)
+            }
+        }
     }
     /// Rows drawn smaller would leave the lower part of the screen empty: the list reaches below it for that long.
     private func reach() {

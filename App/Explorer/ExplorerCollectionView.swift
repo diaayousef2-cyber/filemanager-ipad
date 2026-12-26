@@ -27,6 +27,7 @@ struct ExplorerCollectionState {
     var background = AppBackground.standard
     /// The public top level: a finger held on empty space makes taps pick folders instead of opening them.
     var holdPicks = false
+    var showsHiddenFiles = false
     /// Photos, GIFs and videos show as a gallery in their own sections (icons view, grouped by kind).
     var gallery = false
     /// Gallery videos are about twice as wide.

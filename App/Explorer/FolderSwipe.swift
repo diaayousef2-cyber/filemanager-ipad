@@ -16,8 +16,9 @@ final class ExplorerContainer: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.size != size else { return }
-        if size != .zero { resized?() }
+        let initial = size == .zero
         size = bounds.size
+        if !initial { resized?() }
     }
 }
 
@@ -91,7 +92,6 @@ private final class LeadingEdgePan: UIPanGestureRecognizer {
         pan.springing = { [weak self] in self?.springing == true }
         pan.addTarget(self, action: #selector(panned))
         container.addGestureRecognizer(pan)
-        container.resized = { [weak self] in self?.clear() }
     }
 
     var active: Bool { phase != .idle }

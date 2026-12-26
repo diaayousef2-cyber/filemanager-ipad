@@ -109,7 +109,9 @@ extension ExplorerCoordinator {
             }
             guard let start = pinchStart else { return }
             resize(ratio: Double(gesture.scale / start), at: point)
-        default: pinchStart = nil; pinchDone = false; endResizing()
+        case .ended: pinchStart = nil; pinchDone = false; endResizing()
+        case .cancelled, .failed: pinchStart = nil; dropResizing(applyWaitingRows: true)
+        default: break
         }
     }
     private func openSpread(_ gesture: UIPinchGestureRecognizer, _ spread: (entry: ExplorerEntry, tile: CGSize)) {

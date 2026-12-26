@@ -179,7 +179,7 @@ import FileManagerCore
             return free
         }, picture: { [weak self] context, size in
             guard let self else { return nil }
-            if let still = self.pictures.last(where: { $0.context == context })?.view,
+            if self.state.showsHiddenFiles == self.model.showHiddenFiles, let still = self.pictures.last(where: { $0.context == context })?.view,
                abs(still.bounds.width - size.width) < 1, abs(still.bounds.height - size.height) < 1 { return still }
             // A resize, restored workspace, deep link or returning from a movie can
             // discard the GPU snapshot. Render real, bounded folder contents instead.
@@ -191,6 +191,13 @@ import FileManagerCore
         }, go: { [weak self] in self?.model.swipeBack() })
         swipe.attach(to: container, list: list)
         self.swipe = swipe
+        container.resized = { [weak self] in
+            guard let self else { return }
+            self.swipe?.clear()
+            // Column fits and the held row's screen position belong to the OLD geometry.
+            // Rotation / Stage Manager must not settle that transient size into preferences.
+            self.dropResizing(applyWaitingRows: true)
+        }
     }
     func tearDown() {
         rememberSpot()

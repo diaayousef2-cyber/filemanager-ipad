@@ -341,6 +341,52 @@ import FileManagerCore
         XCTAssertEqual(try Set(FileManager.default.contentsOfDirectory(atPath: top.path)), before)
     }
 
+    func testHiddenSettingInvalidatesInFlightParentPreviewAndVisibleSnapshots() async throws {
+        let model = AppModel.testing(root); await model.start()
+        let original = model.showHiddenFiles
+        defer { model.showHiddenFiles = original }
+        let hidden = ".my-folder"
+        try FileManager.default.createDirectory(at: model.publicStore.root.appendingPathComponent(hidden), withIntermediateDirectories: false)
+        model.showHiddenFiles = true
+        model.openStandardFolder("Projects"); try await settle(model)
+        let included = try XCTUnwrap(model.parentPageKey)
+        model.folderBackPages.clear(); await model.prepareParentPage(included)
+        XCTAssertTrue(model.folderBackPages.page(included)?.contains { $0.name == hidden } == true)
+        let coordinator = ExplorerCoordinator(model: model)
+        let container = coordinator.makeView()
+        defer { withExtendedLifetime(container) { coordinator.tearDown() } }
+        var state = ExplorerCollectionState()
+        state.showsHiddenFiles = true
+        coordinator.update(state)
+        coordinator.pictures = [(model.listingContext, UIView())]
+        model.showHiddenFiles = false
+        let excluded = try XCTUnwrap(model.parentPageKey)
+        XCTAssertNotEqual(included, excluded, "A finished read from the old preference must not be installed")
+        await model.prepareParentPage(included)
+        XCTAssertNil(model.folderBackPages.page(included))
+        await model.prepareParentPage(excluded)
+        let page = try XCTUnwrap(model.folderBackPages.page(excluded))
+        XCTAssertFalse(page.contains { $0.name == hidden })
+        state.showsHiddenFiles = false; coordinator.update(state)
+        XCTAssertTrue(coordinator.pictures.isEmpty, "A parent's GPU snapshot must not reveal now-hidden names")
+    }
+
+    func testWindowResizeDropsTransientPinchAndLeavesStoredTileSizeAlone() async throws {
+        let model = AppModel.testing(root); await model.start()
+        let coordinator = ExplorerCoordinator(model: model), original = model.display.tileSize
+        let container = coordinator.makeView()
+        defer { withExtendedLifetime(container) { coordinator.tearDown() } }
+        container.frame = CGRect(x: 0, y: 0, width: 900, height: 600); container.layoutIfNeeded()
+        coordinator.resizing = .init(base: original, context: model.listingContext, session: model.presentationID,
+                                     parts: [], row: IndexPath(item: 0, section: 0), part: 0.5, point: .zero,
+                                     still: nil, fingers: true, inset: .zero)
+        coordinator.collectionView.panGestureRecognizer.isEnabled = false
+        container.frame.size = CGSize(width: 320, height: 600); container.setNeedsLayout(); container.layoutIfNeeded()
+        XCTAssertNil(coordinator.resizing); XCTAssertTrue(coordinator.collectionView.panGestureRecognizer.isEnabled)
+        coordinator.endResizing()
+        XCTAssertEqual(model.display.tileSize, original)
+    }
+
     func testHeldTapsPickFoldersInOrderAndOpenThePasscode() async throws {
         let model = AppModel.testing(root); await model.start()
         defer { model.lock() }

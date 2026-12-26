@@ -43,6 +43,8 @@ final class StageOwnershipTests: XCTestCase {
         }
         let stage = try VaultStore.makeStage(".FileManager-backup-", in: root)
         defer { VaultStore.dropStage(stage) }
+        XCTAssertTrue(PublicStore.isManagedStage(stage))
+        XCTAssertTrue(owners.allSatisfy { !PublicStore.isManagedStage($0) })
         try Data([2]).write(to: stage.appendingPathComponent("needle.txt"))
         let names = try await store.list(hidden: true).map(\.name)
         XCTAssertTrue(owners.allSatisfy { names.contains($0.lastPathComponent) })

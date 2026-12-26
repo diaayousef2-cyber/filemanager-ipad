@@ -3,6 +3,49 @@ import XCTest
 /// Actual app entry points: open each kind from the folder, move the picture with one finger while the sheet stays,
 /// pinch it, save and open it again, and close it with something unsaved.
 @MainActor final class ThumbnailEditorUITests: XCTestCase {
+    /// Same editor, two distinct owners. Drive both through the current explorer's Picture menu,
+    /// not the removed playlist/shortcut screen. A successful Save in the album must not make
+    /// the original, reached through its real folder, a live thumbnail.
+    func testSavedAlbumThumbnailReopensWithoutChangingOriginal() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--workspace-ui-fixture", "--album-ui-fixture"]; app.launch()
+        let name = "Picture " + UUID().uuidString.prefix(6)
+        let canvas = app.descendants(matching: .any)["player.canvas.Clip 1.mp4"].firstMatch
+        XCTAssertTrue(canvas.waitForExistence(timeout: 90))
+        let more = app.buttons["player.more"]
+        if !more.waitForExistence(timeout: 3) || !more.isHittable { canvas.tap() }
+        more.tap(); app.buttons["Add to Album…"].tap()
+        let newAlbum = app.buttons["album.destination.new"]; XCTAssertTrue(newAlbum.waitForExistence(timeout: 8)); newAlbum.tap()
+        let field = app.alerts.textFields.firstMatch; XCTAssertTrue(field.waitForExistence(timeout: 8)); field.tap(); field.typeText(name)
+        app.alerts.buttons["Create"].tap()
+        if !more.isHittable { canvas.tap() }; more.tap(); app.buttons["Open Albums…"].tap()
+        func tile(_ title: String) -> XCUIElement { app.descendants(matching: .any)["item." + title].firstMatch }
+        XCTAssertTrue(tile(name).waitForExistence(timeout: 12)); tile(name).tap()
+        let clip = tile("Clip 1.mp4"), live = app.buttons["Live"].firstMatch
+        let preview = app.descendants(matching: .any)["thumbnail.preview"].firstMatch
+        let save = app.buttons["thumbnail.save"].firstMatch
+        func edit() {
+            XCTAssertTrue(clip.waitForExistence(timeout: 10)); clip.press(forDuration: 1)
+            let group = app.buttons["Picture"].firstMatch
+            XCTAssertTrue(group.waitForExistence(timeout: 8)); group.tap()
+            let choose = app.buttons["Choose Picture…"].firstMatch
+            XCTAssertTrue(choose.waitForExistence(timeout: 8)); choose.tap()
+            XCTAssertTrue(preview.waitForExistence(timeout: 15)); XCTAssertTrue(live.waitForExistence(timeout: 15))
+        }
+        edit(); XCTAssertFalse(live.isSelected); live.tap()
+        let ready = NSPredicate(format: "exists == true AND enabled == true")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: save)], timeout: 20), .completed)
+        save.tap(); XCTAssertTrue(preview.waitForNonExistence(timeout: 8))
+        edit(); XCTAssertTrue(live.isSelected); app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 8))
+        app.buttons["playlists.open"].tap()
+        for folder in ["Projects", "Workspace fixtures"] {
+            XCTAssertTrue(tile(folder).waitForExistence(timeout: 10)); tile(folder).tap()
+        }
+        edit(); XCTAssertFalse(live.isSelected, "Changing a member's picture must never change its original")
+    }
+
     func testOneFingerMovesTwoFitAndClosingAsks() {
         continueAfterFailure = false
         let device = XCUIDevice.shared, original = device.orientation

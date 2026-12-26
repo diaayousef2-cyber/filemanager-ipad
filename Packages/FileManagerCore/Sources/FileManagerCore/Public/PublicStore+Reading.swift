@@ -40,6 +40,10 @@ private func publicWalk(_ url: URL) -> FileManager.DirectoryEnumerator? { FileMa
 
 /// Listing, searching and counting. None of this waits for the actor.
 extension PublicStore {
+    /// Only owned transfer directories are hidden from user-facing previews. A same-named
+    /// ordinary folder stays visible. The underlying predicate fast-rejects ordinary names
+    /// without consulting the file system.
+    public nonisolated static func isManagedStage(_ directory: URL) -> Bool { VaultStore.isManagedStage(directory) }
     /// `hidden` also gives names that start with a dot, which are left out everywhere else.
     public nonisolated func list(_ path: String = "", hidden: Bool = false) async throws -> [PublicEntry] {
         if path.isEmpty { try ensureLibrary() }
