@@ -7,14 +7,34 @@ struct PlayerMenu<Content: View>: View {
     let symbol: String
     let id: String
     var tint: Color? = nil
+    var compactRate: PlaybackController? = nil
     let live: StageLive
     let owner: String
     @ViewBuilder let content: Content
     var body: some View {
-        Menu { Group { content }.keepsControls(live, owner + id) } label: { IconLabel(symbol: symbol, tint: tint ?? .white) }
+        Menu { Group { content }.keepsControls(live, owner + id) } label: {
+            if let compactRate { CompactRateLabel(playback: compactRate) }
+            else { IconLabel(symbol: symbol, tint: tint ?? .white) }
+        }
             // The signs in the menu lie on glass over the picture, where the accent can hardly be seen.
             .tint(.white)
             .help(title).accessibilityLabel(title).accessibilityIdentifier(id)
+    }
+}
+
+/// One target in a tiny pane: its live speed is visible and the chevron identifies the menu.
+private struct CompactRateLabel: View {
+    @ObservedObject var playback: PlaybackController
+    var body: some View {
+        VStack(spacing: 0) {
+            Text(PlaybackSpeed.label(Double(playback.effectiveRate)))
+                .font(Design.Typography.readout.weight(.bold)).lineLimit(1).minimumScaleFactor(0.65)
+            Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).accessibilityHidden(true)
+        }
+        .foregroundStyle(.white)
+        .frame(width: Design.Size.touch, height: Design.Size.touch)
+        .contentShape(Rectangle()).hoverEffect(.highlight)
+        .accessibilityValue(PlaybackSpeed.label(Double(playback.effectiveRate)))
     }
 }
 

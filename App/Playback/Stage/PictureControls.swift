@@ -12,6 +12,7 @@ struct PictureControls: View {
     let full: StageRect
     let safe: StageRect
     let frame: CGRect
+    @State private var adjustingSpeed = false
     private var live: StageLive { stage.live }
     private var owner: String { "picture." + window.id.uuidString + "." }
 
@@ -28,7 +29,7 @@ struct PictureControls: View {
             if fit.timelineRow, let playback = item.playback { timeline(playback).frame(height: 30).padding(.horizontal, Design.Space.xs) }
             if !fit.bottom.isEmpty {
                 HStack(spacing: 0) {
-                    let row = item.playback == nil ? photo : fit.bottom.filter { $0 != .grip }.map { AnyControl.control($0) }
+                    let row = item.playback == nil ? photo(slots: fit.photoSlots) : fit.bottom.filter { $0 != .grip }.map { AnyControl.control($0) }
                     if !row.isEmpty { glass { ForEach(row, id: \.self) { control($0) } } }
                     Spacer(minLength: 0)
                     // Room for the resize grip.
@@ -63,10 +64,22 @@ struct PictureControls: View {
         let single = fit.bottom.isEmpty
         let leading = single ? controls : controls.filter { $0 == .close || $0 == .sound }, trailing = single ? [] : controls.filter { $0 != .close && $0 != .sound }
         return HStack(spacing: 0) {
-            glass { ForEach(leading, id: \.self) { control(.control($0)) } }
+            glass { ForEach(leading, id: \.self) { topControl($0, fit: fit) } }
             Spacer(minLength: 0)
-            if !trailing.isEmpty { glass { ForEach(trailing, id: \.self) { control(.control($0)) } } }
+            if !trailing.isEmpty { glass { ForEach(trailing, id: \.self) { topControl($0, fit: fit) } } }
         }
+    }
+
+    @ViewBuilder private func topControl(_ key: PaneControls.Control, fit: PaneControls) -> some View {
+        if key == .menu {
+            PlayerMenu(title: "Picture Options", symbol: "ellipsis", id: "picture.more." + item.name,
+                       compactRate: fit.compactSpeed ? item.playback : nil, live: live, owner: owner) {
+                PictureMenu(stage: stage, item: item, window: window, safe: safe, frame: frame, fit: fit, adjustSpeed: { adjustingSpeed = true })
+            }
+            .popover(isPresented: $adjustingSpeed) {
+                if let playback = item.playback { SpeedPanel(playback: playback).keepsControls(live, owner + "speed") }
+            }
+        } else { control(.control(key)) }
     }
 
     private func glass(@ViewBuilder _ content: () -> some View) -> some View {
@@ -75,9 +88,12 @@ struct PictureControls: View {
 
     private enum AnyControl: Hashable { case control(PaneControls.Control), previous, slideshow, next }
     /// A photo's bottom row: the ones beside it, and its slideshow or animation.
-    private var photo: [AnyControl] {
+    private func photo(slots: Int) -> [AnyControl] {
+        guard slots > 0 else { return [] }
         let browse = stage.queueContext(for: item).0.count > 1
-        return (browse ? [.previous] : []) + (item.pausable ? [.slideshow] : []) + (browse ? [.next] : [])
+        if !browse { return item.pausable ? [.slideshow] : [] }
+        if slots == 1 { return item.pausable ? [.slideshow] : [.next] }
+        return item.pausable && slots >= 3 ? [.previous, .slideshow, .next] : [.previous, .next]
     }
 
     @ViewBuilder private func control(_ control: AnyControl) -> some View {
@@ -108,10 +124,6 @@ struct PictureControls: View {
         case .close: button("Close", "xmark", "picture.close") { stage.close(window.id) }
         case .minimize: button("Minimize", "minus", "picture.minimize") { stage.minimize(window.id) }
         case .expand: button("Full Screen", "arrow.up.left.and.arrow.down.right", "picture.expand") { stage.expand(window.id) }
-        case .menu:
-            PlayerMenu(title: "Picture Options", symbol: "ellipsis", id: "picture.more." + item.name, live: live, owner: owner) {
-                PictureMenu(stage: stage, item: item, window: window, safe: safe, frame: frame)
-            }
         default: EmptyView()
         }
     }
@@ -152,6 +164,8 @@ struct PictureMenu: View {
     let window: StageWindow
     let safe: StageRect
     let frame: CGRect
+    let fit: PaneControls
+    let adjustSpeed: () -> Void
 
     private struct PresetSize: Hashable { let title: String; let width: Double }
     private static let sizes = [PresetSize(title: "Small", width: 0.22), PresetSize(title: "Medium", width: 0.36), PresetSize(title: "Half the Screen", width: 0.5), PresetSize(title: "Large", width: 0.62)]
@@ -160,7 +174,21 @@ struct PictureMenu: View {
         let docked = window.mode.dock
         Section {
             Button("Full Screen", systemImage: "arrow.up.left.and.arrow.down.right") { stage.expand(window.id) }
-            if let playback = item.playback { PictureSoundToggle(playback: playback) }
+            if let playback = item.playback {
+                if !fit.top.contains(.play) && !fit.bottom.contains(.play) && !fit.playInMiddle {
+                    Button(playback.playing ? "Pause" : "Play", systemImage: playback.playing ? "pause.fill" : "play.fill") { playback.toggle() }
+                }
+                if fit.compactSpeed {
+                    Button("Playback Speed…", systemImage: "speedometer", action: adjustSpeed)
+                }
+                PictureSoundToggle(playback: playback)
+            } else if fit.photoSlots < 3 {
+                if stage.queueContext(for: item).0.count > 1 {
+                    Button("Previous", systemImage: "chevron.backward") { stage.advance(item, direction: -1, automatic: false) }
+                    Button("Next", systemImage: "chevron.forward") { stage.advance(item, direction: 1, automatic: false) }
+                }
+                if item.pausable { Button(item.imagePaused ? "Play" : "Pause", systemImage: item.imagePaused ? "play.fill" : "pause.fill") { item.imagePaused.toggle() } }
+            }
             ShareOpenedFileButton(entry: item.file.entry)
         }
         Section("Place") {

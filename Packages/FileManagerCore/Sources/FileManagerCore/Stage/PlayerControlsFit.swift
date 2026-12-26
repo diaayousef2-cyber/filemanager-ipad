@@ -1,7 +1,7 @@
 import Foundation
 
 /// Which controls a picture of this size shows, always in the same order; what does not fit is in its menu.
-/// The speed is always among them. Sizes in points.
+/// A one-target pane uses its menu itself to show the current speed. Sizes in points.
 public struct PaneControls: Equatable, Sendable {
     public enum Control: Int, CaseIterable, Sendable {
         case close, sound, play, back, forward, timeline, time, speed, minimize, expand, menu, grip
@@ -14,6 +14,9 @@ public struct PaneControls: Equatable, Sendable {
     public let margin: Double
     public let top: [Control]
     public let bottom: [Control]
+    /// Number of 44-point photo controls that actually fit after reserving the grip.
+    public let photoSlots: Int
+    public var compactSpeed: Bool { top.contains(.menu) && !top.contains(.speed) && !bottom.contains(.speed) }
     /// Play stands in the middle of a narrow picture; in a wide one it leads the bottom row and the picture stays free.
     public let playInMiddle: Bool
     /// A narrow picture's timeline has a row of its own, where the height allows one.
@@ -22,22 +25,29 @@ public struct PaneControls: Equatable, Sendable {
     /// `resizable`: the bottom corner is kept for the resize grip.
     public init(width: Double, height: Double, resizable: Bool) {
         let height = height.isFinite ? height : 0
-        margin = height < 104 ? 0 : 4
-        let room = (width.isFinite ? max(0, width) : 0) - 2 * margin
+        let width = width.isFinite ? max(0, width) : 0
+        margin = height < 104 || width < Self.button + 8 ? 0 : 4
+        let room = width - 2 * margin
         // The important ones first, shown in the order of the cases.
         func fitting(_ wanted: [Control], _ start: [Control] = []) -> [Control] {
             var chosen = start, left = room - start.reduce(0) { $0 + $1.width }
             for control in wanted where control.width <= left { chosen.append(control); left -= control.width }
             return chosen.sorted { $0.rawValue < $1.rawValue }
         }
+        guard height >= Self.button, room >= Self.button else {
+            top = []; bottom = []; photoSlots = 0; playInMiddle = false; timelineRow = false
+            return
+        }
         guard height >= 104 else {
-            // One row.
-            top = fitting([.play, .speed, .menu, .close, .expand, .timeline, .sound]); bottom = []
+            // Even a single target must reach the rest of the player.
+            top = fitting([.menu, .play, .speed, .close, .expand, .timeline, .sound]); bottom = []; photoSlots = 0
             playInMiddle = false; timelineRow = false
             return
         }
         let grip: [Control] = resizable ? [.grip] : []
-        top = fitting([.close, .menu, .expand, .sound, .minimize])
+        let photoRoom = max(0, room - (resizable ? Control.grip.width : 0))
+        photoSlots = Int(min(3, photoRoom / Self.button))
+        top = fitting([.menu, .close, .expand, .sound, .minimize])
         let wide = room >= (grip + [.play, .speed, .timeline]).reduce(0) { $0 + $1.width }
         playInMiddle = !wide && height >= 156
         timelineRow = !wide && height >= 188
