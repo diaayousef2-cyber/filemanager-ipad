@@ -10,13 +10,18 @@ extension BrowserModel {
 
     func navigate(_ input: String, in tab: UUID? = nil) {
         guard let url = preferences.destination(input) else { error = "Enter a search or a valid HTTP or HTTPS address."; return }
-        loadPage(url, in: tab)
+        guard loadPage(url, in: tab) else { return }
         // Typed without a scheme: secure first, and plain when nothing answers there.
         if BrowserInput.assumesHTTPS(input), preferences.https != .only { assumedSecure[tab ?? selectedTab] = url }
     }
 
     func reload(_ id: UUID? = nil) {
         let tab = id ?? selectedTab
+        if let warning = pages[tab]?.error, warning.interruptedDraft, let url = warning.url {
+            // Explicit retry is a fresh GET, never an automatic replay of a submitted form.
+            loadPage(url, in: tab)
+            return
+        }
         guard let view = liveWebView(tab) else { return }
         // “Try Again” means the page that failed, not the one that is still behind it.
         let failed = pageErrors[tab].flatMap { $0.crashed ? nil : $0.url } ?? banners[tab].flatMap { $0.retry ? $0.url : nil }
@@ -57,9 +62,10 @@ extension BrowserModel {
         tabLocation(tab).map { sessions[$0.0].incognito == true } ?? incognito
     }
 
-    func loadPage(_ url: URL, in tab: UUID? = nil) {
+    @discardableResult func loadPage(_ url: URL, in tab: UUID? = nil) -> Bool {
         let id = tab ?? selectedTab
-        guard let (session, index) = tabLocation(id), let view = liveWebView(id) else { return }
+        guard let (session, index) = tabLocation(id), url.absoluteString == "about:blank" || admitPage(in: id),
+              let view = liveWebView(id, navigating: true) else { return false }
         let destination = url.absoluteString
         assumedSecure[id] = nil
         if sessions[session].tabs[index].address != destination {
@@ -76,6 +82,7 @@ extension BrowserModel {
         if let intended = options(for: id, destination: url) { applyAppearance(intended.appearance, to: view) }
         view.load(URLRequest(url: url))
         if sessions[session].incognito != true { save(.sessions, Self.choices) }
+        return true
     }
 
     func clearPageState(_ id: UUID) {

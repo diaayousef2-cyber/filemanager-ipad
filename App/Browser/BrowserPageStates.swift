@@ -44,7 +44,7 @@ struct BrowserErrorPage: View {
         return FlowLayout(spacing: Design.Space.m) {
             if isInsecure { Button("Go Back", systemImage: "chevron.backward") { model.goBack(tab) }.primaryAction().disabled(!back) }
             else {
-                Button("Try Again", systemImage: "arrow.clockwise") { model.reload(tab) }.primaryAction().accessibilityIdentifier("browser.error.retry")
+                Button(failure.interruptedDraft ? "Reload Page" : "Try Again", systemImage: "arrow.clockwise") { model.reload(tab) }.primaryAction().accessibilityIdentifier("browser.error.retry")
                 if back { Button("Go Back", systemImage: "chevron.backward") { model.goBack(tab) }.secondaryAction() }
             }
         }

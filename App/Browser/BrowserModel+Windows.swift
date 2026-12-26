@@ -50,13 +50,38 @@ extension BrowserModel {
     }
     private static func blank(_ tab: BrowserTab) -> Bool { tab.address == "about:blank" }
 
-    /// Another tab fits: the limit of a session counts its tabs in every window.
-    var hasRoom: Bool {
-        guard family.count > 1 else { return tabs.count < Self.tabLimit }
-        let elsewhere = family.reduce(0) { sum, browser in
-            browser === self ? sum : sum + (browser.sessions.first { $0.id == selectedSession }?.tabs.count { !Self.blank($0) } ?? 0)
+    /// Every window needs one start page even when another window filled the session. Only that
+    /// single stand-in is free, not a pile of tab-strip blanks, a popup or a saved article.
+    private func freeStart(in session: BrowserSession) -> Bool {
+        guard session.tabs.count == 1, let tab = session.tabs.first else { return false }
+        return Self.blank(tab) && !auxiliaryTabs.contains(tab.id) && pages[tab.id]?.article?.saved == nil
+    }
+
+    private func otherTabCount(in profile: UUID) -> Int {
+        family.reduce(0) { count, browser in
+            guard browser !== self, !browser.tornDown,
+                  let session = browser.sessions.first(where: { $0.id == profile }), !browser.freeStart(in: session) else { return count }
+            return count + session.tabs.count
         }
-        return tabs.count + elsewhere < Self.tabLimit
+    }
+
+    var hasRoom: Bool { tabs.count + otherTabCount(in: selectedSession) < Self.tabLimit }
+
+    /// Opening something in a window's otherwise-free start page takes a slot as well.
+    /// An existing page can always navigate, including when restoring an older, larger session.
+    func admitPage(in id: UUID) -> Bool {
+        guard browsingAvailable, let (index, _) = tabLocation(id) else { return false }
+        let session = sessions[index]
+        guard !freeStart(in: session) || otherTabCount(in: session.id) < Self.tabLimit else {
+            error = "This session has reached its \(Self.tabLimit)-tab limit. Close a tab in another window to open this page."
+            return false
+        }
+        return true
+    }
+
+    /// A configured blank (a pin, a group or site choices) is still an owner's tab to preserve.
+    private static func disposable(_ tab: BrowserTab) -> Bool {
+        blank(tab) && !tab.isPinned && tab.group == nil && tab.options == nil && tab.opener == nil && tab.popup == nil
     }
 
     // MARK: Saving
@@ -68,7 +93,7 @@ extension BrowserModel {
         return regular.map { session in
             var whole = session
             let parts = others.compactMap { browser in browser.sessions.first { $0.id == session.id }.flatMap { part in browser.windowID.map { (window: $0, part: part) } } }
-            whole.tabs = WindowTabs.merged(leading: session.tabs, others: parts.map { ($0.window, $0.part.tabs) }, id: \.id, blank: Self.blank) { tab, window in
+            whole.tabs = WindowTabs.merged(leading: session.tabs, others: parts.map { ($0.window, $0.part.tabs) }, id: \.id, blank: Self.disposable) { tab, window in
                 var tab = tab; tab.window = window; return tab
             }
             whole.tabs = BrowserTabPins.ordered(whole.tabs, pinned: \.isPinned)
@@ -97,7 +122,7 @@ extension BrowserModel {
                 if let state = lead.interactionStates[tab.id] { keepInteraction(state, for: tab.id); lead.discardInteraction(tab.id) }
                 lead.forgetTab(tab.id)
             }
-            session.tabs = split.kept.isEmpty ? [lead.newTabEntry()] : split.kept
+            session.tabs = split.kept.isEmpty ? [BrowserTab()] : split.kept
             let ids = Set(session.tabs.map(\.id))
             if let pair = session.split, !ids.contains(pair.leading) || !ids.contains(pair.trailing) { session.split = nil }
             lead.sessions[index] = session
@@ -139,7 +164,7 @@ extension BrowserModel {
             else if groups.count < BrowserTabGroup.maximum { sessions[sessionIndex].groups = groups + [group] }
             else { luggage.tab.group = nil }
         }
-        let empty = tabs.count == 1 && showsStartPage(tabs[0].id) && readerArticles[tabs[0].id] == nil ? tabs[0] : nil
+        let empty = tabs.count == 1 && Self.disposable(tabs[0]) && showsStartPage(tabs[0].id) && readerArticles[tabs[0].id] == nil ? tabs[0] : nil
         unpack(luggage)
         put(luggage.tab, at: (tabs.firstIndex { $0.id == selectedTab } ?? tabs.count - 1) + 1)
         selectTab(luggage.tab.id)
@@ -183,7 +208,7 @@ extension BrowserModel {
         luggage.playing = playingFrames.removeValue(forKey: id)
         for (key, transfer) in webTransfers where transfer.delegate.tab == id { luggage.transfers[key] = transfer; webTransfers[key] = nil }
         // What is left of it here goes the usual way.
-        close([tab], in: session, remember: false)
+        close([tab], in: session, remember: false, emptyAfterMove: true)
         return luggage
     }
     private func unpack(_ luggage: TabLuggage) {
@@ -219,21 +244,21 @@ extension BrowserModel {
     /// Incognito ends with its window, as when its session is closed.
     func windowClosed() {
         guard !tornDown else { return }
+        endWindowIncognito()
         guard let lead else {
             suspend()
             for id in Array(views.keys) { unloadView(id, preserveHistory: true) }
             return
         }
-        for session in sessions where session.incognito == true && !family.contains(where: { browser in browser !== self && browser.sessions.contains { $0.id == session.id } }) { deleteSession(session.id) }
         for session in sessions where session.incognito != true {
             guard let place = lead.sessions.firstIndex(where: { $0.id == session.id }) else { continue }
-            let moving = session.tabs.filter { !Self.blank($0) }
+            let moving = session.tabs.filter { !Self.disposable($0) }
             guard !moving.isEmpty else { continue }
             for tab in moving { if let state = pageHistory(tab.id) { lead.keepInteraction(state, for: tab.id) } }
             var whole = lead.sessions[place]
             let known = Set(whole.tabs.map(\.id))
             // An empty session gives its only, empty tab up for them.
-            if whole.tabs.count == 1, Self.blank(whole.tabs[0]), whole.id != lead.selectedSession { whole.tabs = []; whole.selected = moving[0].id }
+            if whole.tabs.count == 1, Self.disposable(whole.tabs[0]), whole.id != lead.selectedSession { whole.tabs = []; whole.selected = moving[0].id }
             whole.tabs += moving.filter { !known.contains($0.id) }.map { var tab = $0; tab.window = nil; return tab }
             whole.tabs = BrowserTabPins.ordered(whole.tabs, pinned: \.isPinned)
             whole.groups = Self.joined(whole.groups, session.groups ?? [])

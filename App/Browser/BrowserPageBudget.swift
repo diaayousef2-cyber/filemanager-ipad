@@ -57,7 +57,7 @@ import WebKit
         let snapshot = use
         let target = pressure ? 0 : limit
         guard snapshot.count > target else { return }
-        var keep = Set<ObjectIdentifier>()
+        var keep = Set<ObjectIdentifier>(), drafts = Set<ObjectIdentifier>()
         // Most recently used eligible drafts have priority. Ordinary trimming checks just the oldest
         // overflow (+ 3 possible exemptions); memory warnings inspect all eligible background pages.
         let eligible = snapshot.filter { candidate($0) != nil }
@@ -71,14 +71,18 @@ import WebKit
         }
         for (entry, check) in inspection.reversed() {
             let draft = await check.value
-            if draft, keep.count < 3 { keep.insert(ObjectIdentifier(entry)) }
+            if draft {
+                let key = ObjectIdentifier(entry)
+                drafts.insert(key)
+                if keep.count < 3 { keep.insert(key) }
+            }
         }
         for entry in slice {
             guard use.count > target + keep.count, !keep.contains(ObjectIdentifier(entry)),
                   use.contains(where: { $0 === entry }), let (owner, _) = candidate(entry) else { continue }
             // Remove from THIS budget as well (tests can use an isolated budget).
             forget(owner, tab: entry.tab)
-            owner.unloadView(entry.tab, preserveHistory: true)
+            owner.unloadView(entry.tab, preserveHistory: true, knownDraft: drafts.contains(ObjectIdentifier(entry)))
         }
     }
 }

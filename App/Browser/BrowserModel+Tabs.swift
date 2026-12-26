@@ -132,7 +132,7 @@ extension BrowserModel {
     }
 
     /// `keepingForward`: Forward will bring the tab back, with what lies ahead of it.
-    func close(_ closing: [BrowserTab], in session: Int, remember: Bool, keepingForward: Bool = false, captured: ClosedTab? = nil) {
+    func close(_ closing: [BrowserTab], in session: Int, remember: Bool, keepingForward: Bool = false, captured: ClosedTab? = nil, emptyAfterMove: Bool = false) {
         guard !closing.isEmpty else { return }
         var group = sessions[session]
         let ids = Set(closing.map(\.id))
@@ -155,7 +155,7 @@ extension BrowserModel {
             group.tabs[index].opener = BrowserTabChain.origin(of: group.tabs[index].id, openers: openers, open: remaining)
         }
         if group.tabs.isEmpty {
-            group.tabs = [newTabEntry(privateBrowsing: group.incognito == true)]
+            group.tabs = [emptyAfterMove ? BrowserTab() : newTabEntry(privateBrowsing: group.incognito == true)]
             placeholder = group.tabs[0]
             // The person closed the last tab: the browser gives way to the files.
             if remember { stage.lastTabClosed &+= 1 }

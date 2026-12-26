@@ -80,6 +80,19 @@ extension BrowserModel {
             root.removeWebDataWhenReleased()
         }
     }
+    /// Closing the leading scene does not destroy the shared browser. Remove its own private tabs;
+    /// a profile explicitly carried to another open window retains its store until the final owner closes.
+    func endWindowIncognito() {
+        guard let fallback = sessions.first(where: { $0.incognito != true })?.id else { return }
+        for id in sessions.filter({ $0.incognito == true }).map(\.id) {
+            if family.contains(where: { $0 !== self && !$0.tornDown && $0.sessions.contains { $0.id == id } }) {
+                dropSession(id, fallback: fallback)
+            } else {
+                deleteSession(id)
+            }
+        }
+    }
+
     /// The session goes from this window; its tabs were asked about already.
     private func dropSession(_ id: UUID, fallback: UUID) {
         clearRecentlyClosed(id)

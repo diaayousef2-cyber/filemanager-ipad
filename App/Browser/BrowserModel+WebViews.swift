@@ -20,7 +20,7 @@ extension BrowserModel {
     /// Drawing native start, saved Reader or error UI must not allocate a hidden WebKit process,
     /// cookie store, filter compilation or network reload. User navigation explicitly calls liveWebView.
     func displayedWebView(_ id: UUID) -> WKWebView? {
-        guard browsingAvailable else { return nil }
+        guard browsingAvailable, pages[id]?.error?.interruptedDraft != true else { return nil }
         if let existing = views[id] { return shown(existing, in: id) }
         guard !showsStartPage(id), readerArticles[id]?.saved == nil,
               pageErrors[id] == nil, blockedPages[id] == nil else { return nil }
@@ -43,11 +43,14 @@ extension BrowserModel {
     }
 
     /// SwiftUI may still update a pane as it leaves the hierarchy. A retired tab has no surface.
-    func liveWebView(_ id: UUID) -> WKWebView? {
-        guard browsingAvailable, let (session, tab) = tabLocation(id),
+    func liveWebView(_ id: UUID, navigating: Bool = false) -> WKWebView? {
+        guard browsingAvailable, navigating || pages[id]?.error?.interruptedDraft != true,
+              let (session, tab) = tabLocation(id),
               let store = dataStore(for: sessions[session].id) else { return nil }
         if let existing = views[id] { return existing }
         recallTabs()
+        if navigating, pages[id]?.error?.interruptedDraft == true { discardInteraction(id) }
+
         let entry = sessions[session].tabs[tab]
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = store
@@ -56,11 +59,11 @@ extension BrowserModel {
             interactionRecency.removeAll { $0 == id }
             view.interactionState = state
             // A list WebKit no longer reads leaves an empty page: the address still opens.
-            if view.backForwardList.currentItem == nil, let url = URL(string: entry.address), Self.allowed(url) {
+            if !navigating, view.backForwardList.currentItem == nil, let url = URL(string: entry.address), Self.allowed(url) {
                 markExpected(id, url: url)
                 view.load(URLRequest(url: url))
             }
-        } else if let url = URL(string: entry.address), Self.allowed(url) {
+        } else if !navigating, let url = URL(string: entry.address), Self.allowed(url) {
             markExpected(id, url: url)
             view.load(URLRequest(url: url))
         }
@@ -168,7 +171,11 @@ extension BrowserModel {
         if interactionRecency.count > 160, let oldest = interactionRecency.first { discardInteraction(oldest) }
     }
 
-    func unloadView(_ id: UUID, preserveHistory: Bool = false) {
+    func unloadView(_ id: UUID, preserveHistory: Bool = false, knownDraft: Bool = false) {
+        let interrupted: BrowserPageError? = if preserveHistory, let url = pageURL(id),
+            knownDraft || delegates[id]?.hasDraft == true || pages[id]?.error?.interruptedDraft == true {
+            BrowserPageError(kind: nil, url: url, detail: "", interruptedDraft: true)
+        } else { nil }
         BrowserPageBudget.shared.forget(self, tab: id)
         // Whatever still waits for the page that was here must not take the next one for it.
         page(id).generation &+= 1
@@ -197,7 +204,7 @@ extension BrowserModel {
         shieldTabs[id]?.activation = nil
         shieldTabs[id]?.frameRules = [:]
         if zapper?.tab == id { zapper = nil }
-        pageErrors[id] = nil
+        pageErrors[id] = interrupted
         userAgents[id] = nil
         // A saved page needs no website: it stays while its tab sleeps.
         if readerArticles[id]?.saved == nil { readerArticles[id] = nil }

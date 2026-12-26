@@ -9,10 +9,13 @@ struct BrowserPageError: Equatable {
     var detail: String
     /// The content process ended more than once in a short time.
     var crashed = false
+    /// A frame reported unsent input before its page ended. The text itself was never collected.
+    var interruptedDraft = false
     /// The certificate can be trusted for this app session.
     var canVisitAnyway = false
 
     var title: String {
+        if interruptedDraft { return "This Page Had Unsent Changes" }
         if crashed { return "This Page Keeps Closing" }
         switch kind {
         case .offline: return "You’re Offline"
@@ -30,6 +33,7 @@ struct BrowserPageError: Equatable {
     }
 
     var symbol: String {
+        if interruptedDraft { return "square.and.pencil" }
         if crashed { return "exclamationmark.triangle" }
         switch kind {
         case .offline: return "wifi.slash"
@@ -40,6 +44,7 @@ struct BrowserPageError: Equatable {
     }
 
     var advice: String {
+        if interruptedDraft { return "The page was closed before you sent your changes. Reload when you’re ready. Your unsent text may not return." }
         if crashed { return "iPadOS closed this page because it used too much memory or stopped responding. Reload to try again." }
         switch kind {
         case .offline: return "Check Wi-Fi or cellular data, then reload."
@@ -110,6 +115,16 @@ extension BrowserModel {
     func contentProcessEnded(_ view: WKWebView, tab: UUID) {
         guard views[tab] === view else { return }
         resolvePrompts(of: tab)
+        if let url = pageURL(tab), delegates[tab]?.hasDraft == true || pages[tab]?.error?.interruptedDraft == true {
+            recoverOnReturn.remove(tab)
+            pageErrors[tab] = BrowserPageError(kind: nil, url: url, detail: "", interruptedDraft: true)
+            // Leave the delegate callback before detaching WebKit. A reload chosen meanwhile wins.
+            Task { [weak self, weak view] in
+                guard let self, let view, self.views[tab] === view, self.pages[tab]?.error?.interruptedDraft == true else { return }
+                self.unloadView(tab, preserveHistory: true)
+            }
+            return
+        }
         guard pageURL(tab) != nil, visibleTabs.contains(tab), view.window != nil else {
             // After WebKit is done with this call: the view goes away.
             Task { [weak self, weak view] in
