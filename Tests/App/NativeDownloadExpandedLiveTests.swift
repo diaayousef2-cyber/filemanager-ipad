@@ -11,10 +11,12 @@ import FileManagerCore
         try await NativeDownloadBench.requireLive()
         let bench = NativeDownloadBench(); defer { bench.close() }
         // https://truefilesize.com/video/mp4/ — CC0, generated silent test clip.
+        // Its catalog labels the pinned asset 15s/720p, but the exact published SHA-256
+        // and byte count match a 30-second 854x480 video-only file; verify the real movie.
         bench.browser.downloadLink("https://cdn.truefilesize.com/mp4/sample-silent.mp4", mediaOnly: true)
         try await check(bench, "TrueFileSize", limit: 4_500_000, expectedBytes: 4_334_089,
                         digest: "2692004ebaca2c24c7056a1ef049657702431c85044822dde88fe207b618b539",
-                        seconds: 15, pixels: CGSize(width: 1280, height: 720), audio: 0)
+                        seconds: 30, pixels: CGSize(width: 854, height: 480), audio: 0)
     }
     func testSampleFilesActualAttachmentAnchorMatchesPublishedSHA256() async throws {
         try await NativeDownloadBench.requireLive()
