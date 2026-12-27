@@ -19,6 +19,40 @@ final class ShieldPageDataTests: XCTestCase {
     """
     private func made() -> ShieldPageData { ShieldPageData(ShieldFilterCompiler.compile([ShieldFilterSource(id: "a", text: text)])) }
 
+    func testPlainHostPopupScopesSurviveCacheWithoutBecomingGlobal() throws {
+        let text = """
+        ||listed.example^$popup
+        @@||listed.example^$popup,domain=portal.example|~shop.portal.example
+        ||limited.example^$popup,domain=~portal.example
+        ||ordinary.example^$domain=~portal.example
+        ||except.example^
+        @@||except.example^$domain=~portal.example
+        ||document.example^
+        @@||document.example^$document,domain=~portal.example
+        """
+        let rules = ShieldFilterCompiler.compile([ShieldFilterSource(id: "scopes", text: text)])
+        XCTAssertTrue(rules.siteExceptions.isEmpty, "A document rule with an excluded opener isn't a site-wide exemption")
+        let page = ShieldPageData(rules)
+        let cached = try XCTUnwrap(ShieldPageData(file: page.file(key: "scopes"), key: "scopes"))
+        for index in [page.hosts, cached.hosts] {
+            func blocked(_ host: String, from opener: String) throws -> Bool {
+                index.blocksPopup(try XCTUnwrap(URL(string: "https://" + host + "/article")), openerHost: opener)
+            }
+            XCTAssertFalse(try blocked("sub.listed.example", from: "www.portal.example"))
+            XCTAssertTrue(try blocked("listed.example", from: "shop.portal.example"))
+            XCTAssertTrue(try blocked("listed.example", from: "unrelated.example"))
+            for host in ["limited.example", "ordinary.example"] {
+                XCTAssertFalse(try blocked(host, from: "www.portal.example"))
+                XCTAssertTrue(try blocked(host, from: "unrelated.example"))
+                XCTAssertFalse(index.isListed(host), "A scoped block isn't an unconditional listing")
+            }
+            for host in ["except.example", "document.example"] {
+                XCTAssertTrue(try blocked(host, from: "www.portal.example"))
+                XCTAssertFalse(try blocked(host, from: "unrelated.example"))
+            }
+        }
+    }
+
     func testReadsWhatWasWritten() throws {
         let one = made(), file = one.file(key: "k1"), two = try XCTUnwrap(ShieldPageData(file: file, key: "k1"))
         XCTAssertEqual(two.statistics, one.statistics)

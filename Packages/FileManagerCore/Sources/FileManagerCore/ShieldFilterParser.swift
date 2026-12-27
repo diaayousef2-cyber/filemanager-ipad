@@ -380,15 +380,18 @@ extension ShieldFilterCompiler {
             if pattern?.isBroad ?? (filters == [".*"]), !restricted { result.statistics.unsupported += 1; return }
             if settings.popup {
                 if let pattern {
-                    if let host = pattern.plainHost, settings.scope.isGeneric { result.hosts.popupBlocked.insert(host) }
-                    else { result.hosts.popupPatterns.append((pattern, settings.scope)) }
+                    if let host = pattern.plainHost, settings.scope.isGeneric {
+                        if settings.scope.exclude.isEmpty { result.hosts.popupBlocked.insert(host) }
+                        else { result.hosts.addScopedPopup(host, scope: settings.scope, allow: false) }
+                    } else { result.hosts.popupPatterns.append((pattern, settings.scope)) }
                     result.statistics.hosts += 1
                 }
                 if settings.types == nil { return }
             }
             if let host = pattern?.plainHost, settings.scope.isGeneric, settings.party != "first-party",
                settings.types == nil || settings.types?.contains("top-document") == true {
-                result.hosts.blocked.insert(host)
+                if settings.scope.exclude.isEmpty { result.hosts.blocked.insert(host) }
+                else { result.hosts.addScopedPopup(host, scope: settings.scope, allow: false) }
                 result.statistics.hosts += 1
             }
             result.statistics.networkRules += 1
@@ -425,14 +428,18 @@ extension ShieldFilterCompiler {
             }
             if settings.popup {
                 // Pop-up exceptions only ever allow windows; they must not unblock other loads.
-                if let host { result.hosts.popupAllowed.insert(host) }
+                if let host {
+                    if settings.scope.include.isEmpty && settings.scope.exclude.isEmpty { result.hosts.popupAllowed.insert(host) }
+                    else { result.hosts.addScopedPopup(host, scope: settings.scope, allow: true) }
+                }
                 if settings.types == nil { return }
             }
             // Only an exception for the host everywhere makes it safe for the pop-up and redirect guards.
             if let host, settings.scope.isGeneric, settings.party == nil, settings.types == nil || settings.documentException {
-                result.hosts.allowed.insert(host)
+                if settings.scope.exclude.isEmpty { result.hosts.allowed.insert(host) }
+                else { result.hosts.addScopedPopup(host, scope: settings.scope, allow: true) }
             }
-            if settings.documentException, let host, settings.scope.isGeneric {
+            if settings.documentException, let host, settings.scope.isGeneric && settings.scope.exclude.isEmpty {
                 // The whole site is exempt: cancel every rule, cosmetic ones included, on its pages.
                 if exemptSites.insert(host).inserted {
                     result.siteExceptions.append("{\"trigger\":{\"url-filter\":\".*\",\"if-domain\":[\"*" + host + "\"]},\"action\":{\"type\":\"ignore-previous-rules\"}}")

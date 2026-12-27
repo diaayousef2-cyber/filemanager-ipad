@@ -12,7 +12,7 @@ public struct ShieldPageData: Sendable {
     public init(_ rules: ShieldRuleSet) { pageRules = rules.pageRules; hosts = rules.hosts; genericIndex = rules.genericIndex; statistics = rules.statistics }
 
     /// Together with the compiler's version in `key`.
-    private static let mark = Array("FMSHIELD1".utf8)
+    private static let mark = Array("FMSHIELD2".utf8)
     private static let numbers: [WritableKeyPath<ShieldStatistics, Int> & Sendable] = [\.lines, \.networkRules, \.exceptionRules, \.cosmeticSelectors, \.scriptlets, \.procedural,
                                                                                       \.redirects, \.hosts, \.unsupported, \.badfiltered, \.contentRules]
 
@@ -52,6 +52,11 @@ public struct ShieldPageData: Sendable {
         }
         out.sets(pageRules.scriptletExceptions); out.sets(pageRules.proceduralExceptions)
         for set in [hosts.blocked, hosts.popupBlocked, hosts.allowed, hosts.popupAllowed] { out.texts(set) }
+        out.number(hosts.scopedPopupHosts.count)
+        for (host, rules) in hosts.scopedPopupHosts {
+            out.text(host); out.number(rules.count)
+            for rule in rules { out.number(rule.allow ? 1 : 0); out.scope(rule.scope) }
+        }
         out.number(hosts.popupPatterns.count)
         for (pattern, scope) in hosts.popupPatterns {
             out.number((pattern.anchor == .none ? 0 : pattern.anchor == .start ? 1 : 2) + (pattern.endAnchor ? 4 : 0) + (pattern.matchCase ? 8 : 0))
@@ -150,6 +155,14 @@ public struct ShieldPageData: Sendable {
             rules.scriptletExceptions = try input.sets(); rules.proceduralExceptions = try input.sets()
             var hosts = ShieldHostIndex()
             hosts.blocked = try input.set(); hosts.popupBlocked = try input.set(); hosts.allowed = try input.set(); hosts.popupAllowed = try input.set()
+            for _ in 0..<(try input.count()) {
+                let host = try input.text()
+                for _ in 0..<(try input.count()) {
+                    let allow = try input.number()
+                    guard allow <= 1 else { return nil }
+                    hosts.addScopedPopup(host, scope: try input.scope(), allow: allow == 1)
+                }
+            }
             for _ in 0..<(try input.count()) {
                 let kind = try input.number(), body = try input.text()
                 hosts.popupPatterns.append((ABPPattern(anchor: kind & 3 == 0 ? .none : kind & 3 == 1 ? .start : .host, endAnchor: kind & 4 != 0, body: Array(body.utf8), matchCase: kind & 8 != 0), try input.scope()))

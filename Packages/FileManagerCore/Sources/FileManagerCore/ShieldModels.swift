@@ -210,7 +210,16 @@ public struct ShieldHostIndex: Sendable {
     var popupAllowed: Set<String> = []
     var popupPatterns: [(ABPPattern, ShieldDomainScope)] = []
 
-    public var count: Int { blocked.count + popupBlocked.count + popupPatterns.count }
+    // Scoped plain-host rules need the opener; putting them in a destination-only set
+    // would turn a limited exception or block into one for every site.
+    struct ScopedPopup: Sendable, Hashable { let scope: ShieldDomainScope; let allow: Bool }
+    var scopedPopupHosts: [String: Set<ScopedPopup>] = [:]
+    private var scopedBlockCount = 0
+    mutating func addScopedPopup(_ host: String, scope: ShieldDomainScope, allow: Bool) {
+        if scopedPopupHosts[host, default: []].insert(ScopedPopup(scope: scope, allow: allow)).inserted, !allow { scopedBlockCount += 1 }
+    }
+
+    public var count: Int { blocked.count + popupBlocked.count + popupPatterns.count + scopedBlockCount }
 
     /// Whether a navigation to `host` would only ever serve ads, trackers or malware.
     public func isListed(_ host: String) -> Bool {
@@ -224,9 +233,18 @@ public struct ShieldHostIndex: Sendable {
         guard let host = url.host.map(PublicSuffixList.normalize) else { return false }
         let suffixes = ShieldDomain.suffixes(of: host)
         guard !suffixes.contains(where: { allowed.contains($0) || popupAllowed.contains($0) }) else { return false }
-        if suffixes.contains(where: { blocked.contains($0) || popupBlocked.contains($0) }) { return true }
-        let address = url.absoluteString
+        var blockedHere = suffixes.contains(where: { blocked.contains($0) || popupBlocked.contains($0) })
+        if scopedPopupHosts.isEmpty && (blockedHere || popupPatterns.isEmpty) { return blockedHere }
         let opener = PublicSuffixList.normalize(openerHost)
+        for suffix in suffixes {
+            guard let rules = scopedPopupHosts[suffix] else { continue }
+            for rule in rules where rule.scope.applies(to: opener) {
+                if rule.allow { return false }
+                blockedHere = true
+            }
+        }
+        if blockedHere { return true }
+        let address = url.absoluteString
         return popupPatterns.contains { pattern, scope in scope.applies(to: opener) && pattern.matches(address) }
     }
 }
