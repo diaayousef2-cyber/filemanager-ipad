@@ -13,9 +13,11 @@ extension StreamTransfer {
                 let piece = plan.tracks[track].pieces[index]
                 return (piece, plan.tracks[track].role, piece.key.map { plan.keys[$0] }, coordinatorVersion(track))
             }
+            let subtitleInterval = role == .subtitle && !piece.isInit
             var counted: Int64 = 0
             do {
-                var data = try await fetch(piece, limit: limit)
+                let allowsNoContent = subtitleInterval && piece.key == nil && piece.resourceLength == nil
+                var data = try await fetch(piece, limit: limit, allowsNoContent: allowsNoContent)
                 counted = Int64(data.count)
                 if let keyIndex = piece.key, let keyAddress {
                     let key = try await key(keyIndex, keyAddress)
@@ -34,7 +36,7 @@ extension StreamTransfer {
                 if counted > 0 { lock.withLock { arriving = max(0, arriving - counted) } }
                 if error is StreamBodyEmpty {
                     // Nobody speaks there.
-                    if role == .subtitle, !piece.isInit { return Data() }
+                    if subtitleInterval { return Data() }
                     empty += 1
                     // Asked three times, still nothing: lost, like one that is refused.
                     if empty >= 3, !piece.isInit {
@@ -119,7 +121,7 @@ extension StreamTransfer {
 
     struct StreamPageError: Error {}
 
-    func fetch(_ piece: StreamPlanPiece, limit: Int) async throws -> Data {
+    func fetch(_ piece: StreamPlanPiece, limit: Int, allowsNoContent: Bool = false) async throws -> Data {
         if let header = SmoothManifest.inline(piece.url) { return header }
         let range = try StreamBodyWindow.range(piece.range)
         var request = URLRequest(url: piece.url)
@@ -152,7 +154,7 @@ extension StreamTransfer {
                         // No tag or date to ask with: the length at least must be the one the parts were made for.
                         if piece.rangeCondition == nil, let range, let total = piece.resourceLength, response.statusCode == 206,
                            !DownloadPolicy.contentRange(response.value(forHTTPHeaderField: "Content-Range") ?? "", expected: range, total: total) { throw FileChanged(relinked: true) }
-                        try body.window.begin(response); return true
+                        try body.window.begin(response, allowsNoContent: allowsNoContent); return true
                     case .data(let data):
                         let before = body.window.data.count, more = try body.window.consume(data), kept = Int64(body.window.data.count - before)
                         body.counted += kept

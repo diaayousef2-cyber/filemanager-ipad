@@ -3,18 +3,30 @@ import Foundation
 public enum DownloadPolicy {
     public static let maximum: Int64 = 1 << 40
     public static func connections(_ requested: Int) -> Int { min(32, max(1, requested)) }
-    /// One bounded parser for both full resource identity and exact range validation.
-    public static func responseRange(_ text: String) -> (bytes: Range<Int64>, total: Int64)? {
+    /// Parse an exact byte interval. A '*' total leaves the representation size unknown.
+    public static func responseInterval(_ text: String) -> (bytes: Range<Int64>, total: Int64?)? {
         guard text.utf8.count < 128, text.prefix(6).lowercased() == "bytes " else { return nil }
         let fields = text.dropFirst(6).split(separator: "/", omittingEmptySubsequences: false)
         func decimal(_ value: Substring) -> Int64? {
             guard !value.isEmpty, value.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
             return Int64(value)
         }
-        guard fields.count == 2, let total = decimal(fields[1]), total > 0, total <= maximum else { return nil }
+        guard fields.count == 2 else { return nil }
+        let total: Int64?
+        if fields[1] == "*" { total = nil }
+        else {
+            guard let size = decimal(fields[1]), size > 0, size <= maximum else { return nil }
+            total = size
+        }
         let ends = fields[0].split(separator: "-", omittingEmptySubsequences: false)
-        guard ends.count == 2, let start = decimal(ends[0]), let end = decimal(ends[1]), start <= end, end < total else { return nil }
+        guard ends.count == 2, let start = decimal(ends[0]), let end = decimal(ends[1]),
+              start <= end, end < (total ?? maximum) else { return nil }
         return (start..<(end + 1), total)
+    }
+    /// Size and identity callers still require a known representation length.
+    public static func responseRange(_ text: String) -> (bytes: Range<Int64>, total: Int64)? {
+        guard let part = responseInterval(text), let total = part.total else { return nil }
+        return (part.bytes, total)
     }
     public static func resourceLength(contentRange text: String) -> Int64? { responseRange(text)?.total }
     public static func contentRange(_ text: String, expected: Range<Int64>, total: Int64) -> Bool {

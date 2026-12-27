@@ -44,7 +44,7 @@ struct StreamBodyWindow {
         return value.offset..<(value.offset + value.length)
     }
 
-    mutating func begin(_ response: HTTPURLResponse) throws {
+    mutating func begin(_ response: HTTPURLResponse, allowsNoContent: Bool = false) throws {
         guard !accepted else { throw FMError.invalidData }
         guard (200..<300).contains(response.statusCode) else {
             throw HTTPStatusError(status: response.statusCode, retryAfter: TransferHTTP.retryAfter(response))
@@ -58,12 +58,19 @@ struct StreamBodyWindow {
             switch response.statusCode {
             case 206:
                 guard let span = response.value(forHTTPHeaderField: "Content-Range"),
-                      Self.matches(span, range: requested), length == nil || length == expected else { throw FMError.invalidData }
+                      DownloadPolicy.responseInterval(span)?.bytes == requested, length == nil || length == expected else { throw FMError.invalidData }
             case 200:
                 if let length, length < requested.upperBound { throw TransferInterruption.shortBody }
                 skip = requested.lowerBound; earlyStop = true
             default: throw FMError.invalidData
             }
+        } else if response.statusCode == 204, allowsNoContent {
+            // An un-ranged subtitle interval can explicitly have no cues. Wait for EOF:
+            // consume() must still reject any payload delivered after these headers.
+            let declared = response.value(forHTTPHeaderField: "Content-Length") ?? "0"
+            guard response.value(forHTTPHeaderField: "Content-Range") == nil,
+                  !declared.isEmpty, declared.utf8.allSatisfy({ $0 == 48 }) else { throw FMError.invalidData }
+            expected = 0; accepted = true; return
         } else {
             // A partial body without a requested range is not a complete resource.
             guard response.statusCode == 200 else { throw FMError.invalidData }
@@ -76,16 +83,6 @@ struct StreamBodyWindow {
             data.reserveCapacity(Int(min(expected, 1 << 20)))
         }
         accepted = true
-    }
-
-    private static func matches(_ span: String, range: Range<Int64>) -> Bool {
-        guard span.utf8.count < 128 else { return false }
-        let lower = span.lowercased()
-        if let total = DownloadPolicy.resourceLength(contentRange: lower) {
-            return DownloadPolicy.contentRange(lower, expected: range, total: total)
-        }
-        // Unknown overall length is valid, but the received interval itself must be exact.
-        return lower == "bytes \(range.lowerBound)-\(range.upperBound - 1)/*"
     }
 
     private func check(_ count: Int64) throws {
@@ -113,7 +110,7 @@ struct StreamBodyWindow {
     }
 
     func finish() throws -> Data {
-        if accepted, data.isEmpty, expected == nil { throw StreamBodyEmpty() }
+        if accepted, data.isEmpty, expected == nil || expected == 0 { throw StreamBodyEmpty() }
         guard accepted, !data.isEmpty, skip == 0, expected == nil || expected == Int64(data.count) else { throw TransferInterruption.shortBody }
         return data
     }
