@@ -36,12 +36,12 @@
     if (audio.has(ext)) return 'audio';
     return '';
   }
+  const formatKeys = new Set(['format','type','ext','filename','file','mime','mime_type']);
   function fromURL(url) {
     const type = fromPath(url.pathname);
     if (type) return type;
-    for (const name of ['format','type','ext','filename','file','mime','mime_type']) {
-      const value = url.searchParams.get(name);
-      if (!value || value.length > 512) continue;
+    for (const [name,value] of url.searchParams) {
+      if (!formatKeys.has(name.toLowerCase()) || !value || value.length > 512) continue;
       const type = fromMIME(value) || fromPath('.'+value);
       if (type) return type;
     }
@@ -154,8 +154,10 @@
       }
       const height = more?.height || previous?.height || 0, group = more?.group || previous?.group || '';
       known.set(url.href, {rank: Math.max(previous?.rank || 0, rank), size: boundedSize || previous?.size || 0, mime: mime || previous?.mime || '', height, group});
-      const priorPending = pending.get(url.href);
-      if (!priorPending && pending.size>=48) flush();
+      // A content length/format can arrive after the player element has already been reported.
+      // Keep its stronger evidence (and title) even on a later scan or native panel reopen.
+      const priorPending = pending.get(url.href) || previous?.item;
+      if (!pending.has(url.href) && pending.size>=48) flush();
       if (priorPending && previous?.rank > rank) {
         pending.set(url.href, {...priorPending, size: priorPending.size || boundedSize, mime: priorPending.mime || (mime||'').slice(0,120), height, group});
       } else {
@@ -228,8 +230,16 @@
       const property=(e.getAttribute('property')||e.name||e.getAttribute('itemprop')||'').toLowerCase();
       if (/^(?:og:(?:video|audio)(?::(?:url|secure_url))?|twitter:player:stream|contenturl)$/.test(property))
         report(e.content,property.includes('audio')?'audio':'media','metadata');
-    } else if (tag==='link' && ['video','audio'].includes(e.as)) report(e.href,e.as,'metadata',e.type||'');
-    else if (tag==='a') report(e.href,'','link',e.type || '');
+    } else if (tag==='link') {
+      const as=(e.getAttribute('as')||'').toLowerCase(), type=e.getAttribute('type')||'';
+      if (['video','audio'].includes(as)) report(e.href,as,'metadata',type);
+      else if (/(?:^|\s)enclosure(?:\s|$)/i.test(e.getAttribute('rel') || '') && fromMIME(type)) report(e.href,'','metadata',type);
+    } else if (tag==='a') {
+      // The HTML download filename often carries the only format hint for an opaque file URL.
+      const offered=e.getAttribute('download') || '', declared=e.getAttribute('type') || '';
+      const offeredKind=offered.length<=512 ? fromPath(offered) : '';
+      report(e.href,fromMIME(declared) || offeredKind,'link',declared,offeredKind ? offered : '');
+    }
     else if (tag==='script' && e.type==='application/ld+json' && e.textContent.length<=96*1024) {
       try { inspectJSON(JSON.parse(e.textContent),'metadata'); } catch (_) {}
     } else if (e.matches(holders)) {
@@ -249,7 +259,7 @@
   const scannedScripts = new WeakSet(), owners = new WeakMap();
   let scannedCount = 0;
   // Everything is looked at in slices of a few milliseconds, so a long page never waits for this script.
-  const everything = 'video,audio,source,track,meta,link[as],a[href],script,iframe[src],embed[src],object[data],' + holders;
+  const everything = 'video,audio,source,track,meta,link[as],link[rel~="enclosure" i],a[href],script,iframe[src],embed[src],object[data],' + holders;
   // A whole document is walked in one pass, which can stop anywhere and stays right when elements leave; asking
   // for this many names at once takes too long on 50,000 elements. Players named by an attribute are asked for.
   const names = holders.split(','), marks = names.filter(name=>name[0]==='['), markParts = [marks.splice(0,4).join(','), marks.splice(0,4).join(','), marks.join(',')];
@@ -262,12 +272,13 @@
     const tag = e.localName;
     if (tag==='a') {
       const address = e.getAttribute('href');
-      if (address && (mediaHint.test(address) || e.hasAttribute('type'))) inspectElement(e);
+      if (address && (mediaHint.test(address) || e.hasAttribute('type') || e.hasAttribute('download'))) inspectElement(e);
     } else if (tag==='link' || tag==='meta') {
-      const address = e.getAttribute(tag==='meta' ? 'content' : 'href') || '';
-      if (inspected.get(e)===address) return;
-      inspected.set(e,address);
-      inspectElement(e);
+      const hint = tag==='link' ? [e.getAttribute('href'),e.getAttribute('type'),e.getAttribute('as'),e.getAttribute('rel')] :
+          [e.getAttribute('content'),e.getAttribute('property')||e.name||e.getAttribute('itemprop')];
+      const previous = inspected.get(e);
+      if (previous && hint.every((v,i)=>v===previous[i])) return;
+      inspected.set(e,hint); inspectElement(e);
     } else inspectElement(e);
   }
   function* sweep(root, wanted) {
@@ -345,7 +356,7 @@
     waiting.push(fresh(changed, top));
     if (document.hidden || !working && !work(2)) goOn();
   });
-  const observation = {subtree:true,childList:true,attributes:true,attributeFilter:['src','href','data-src','data-video-src','data-audio-src','data-hls','data-hls-src','data-hls-url','data-stream','data-stream-url','data-video-url','data-dash','data-mp4','data-m3u8','data-file','data-url','data-setup','content']};
+  const observation = {subtree:true,childList:true,attributes:true,attributeFilter:['src','href','type','download','as','rel','property','itemprop','data-src','data-video-src','data-audio-src','data-hls','data-hls-src','data-hls-url','data-stream','data-stream-url','data-video-url','data-dash','data-mp4','data-m3u8','data-file','data-url','data-setup','content']};
   observer.observe(document,observation);
   function* connectedRoots() {
     for (const ref of shadowRoots) {

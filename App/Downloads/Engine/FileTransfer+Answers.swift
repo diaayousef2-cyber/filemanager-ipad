@@ -212,7 +212,12 @@ extension FileTransfer {
     private func adoptName(_ response: HTTPURLResponse) {
         if keepsName { state.name = DownloadPolicy.filename(state.name, mime: response.mimeType); return }
         let raw = ServedName.name(disposition: response.value(forHTTPHeaderField: "Content-Disposition"), suggested: response.suggestedFilename) ?? nameHint ?? state.url.lastPathComponent
-        state.name = DownloadPolicy.filename(raw, mime: response.mimeType)
+        if let pageFileStem {
+            // Once bytes have established the format, a later range/retry must not downgrade it.
+            if state.saved == 0 && !firstBlockChecked {
+                state.name = DownloadPolicy.pageMediaName(pageFileStem, served: raw, mime: response.mimeType)
+            }
+        } else { state.name = DownloadPolicy.filename(raw, mime: response.mimeType) }
     }
 
     // MARK: Bytes
@@ -256,7 +261,9 @@ extension FileTransfer {
             // (A server that names its answer "page.html" means it.)
             if mediaIntent || (expectsFile && Self.promisesFile([state.name])), StreamPayload.looksLikePage(block) { try changeKind(to: .page); return }
             if let container = BrowserMediaKind.containerExtension(block) {
-                state.name = DownloadPolicy.filename(state.name, mime: state.mime, container: container)
+                if let pageFileStem {
+                    state.name = DownloadPolicy.pageMediaName(pageFileStem, served: state.name, mime: state.mime, container: container)
+                } else { state.name = DownloadPolicy.filename(state.name, mime: state.mime, container: container) }
             }
         }
         let store = try store(for: state)

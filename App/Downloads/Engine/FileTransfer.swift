@@ -122,6 +122,7 @@ final class FileTransfer: @unchecked Sendable {
     let nameHint: String?
     /// The name is already right: the server's own ("videoplayback") says less.
     let keepsName: Bool
+    let pageFileStem: String?
     let connections: Int
     private let checkpointInterval: Duration
     private var lastCheckpoint = ContinuousClock.now
@@ -145,14 +146,14 @@ final class FileTransfer: @unchecked Sendable {
     var wholeOnly = false
     private var generation = NetworkMonitor.shared.generation
 
-    init(checkpoint: FileCheckpoint, http: any FileTransferTransport, connections: Int, mediaIntent: Bool, nameHint: String?, keepsName: Bool = false,
+    init(checkpoint: FileCheckpoint, http: any FileTransferTransport, connections: Int, mediaIntent: Bool, nameHint: String?, keepsName: Bool = false, pageFileStem: String? = nil,
          checkpointInterval: Duration = .seconds(10), makeStore: @escaping @Sendable (FileCheckpoint) throws -> BlockStore,
          persist: @escaping @Sendable (FileCheckpoint) -> Void, progress: @escaping @Sendable (TransferReport) -> Void) {
         var checkpoint = checkpoint
         checkpoint.tidyTails()
         state = checkpoint; durable = checkpoint; self.http = http; self.connections = DownloadPolicy.connections(connections); target = self.connections
         expectsFile = Self.promisesFile([checkpoint.url.lastPathComponent, nameHint ?? "", checkpoint.name])
-        self.mediaIntent = mediaIntent; self.nameHint = nameHint; self.keepsName = keepsName; self.checkpointInterval = checkpointInterval
+        self.mediaIntent = mediaIntent; self.nameHint = nameHint; self.keepsName = keepsName; self.pageFileStem = pageFileStem; self.checkpointInterval = checkpointInterval
         self.makeStore = makeStore; self.persist = persist; self.progress = progress
     }
 

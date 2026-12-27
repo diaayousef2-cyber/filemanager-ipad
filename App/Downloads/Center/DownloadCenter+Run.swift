@@ -359,7 +359,7 @@ extension DownloadCenter {
             // bot check), not the file: WebKit gets it instead.
             checkpoint: checkpoint, http: http, connections: record.connections ?? settings.connections,
             mediaIntent: record.mediaIntent || record.webFallback || record.extraction != nil, nameHint: record.name,
-            keepsName: record.extraction != nil || record.fixedName == true,
+            keepsName: record.extraction != nil || record.fixedName == true, pageFileStem: record.fixedName == true ? nil : record.pageFileStem,
             makeStore: makeStore,
             persist: { state in keep?.change { $0.file = state; $0.name = $0.fixedName == true ? $0.name : state.name } },
             progress: { [weak self] report in Task { @MainActor in self?.report(id, token: token, report) } })

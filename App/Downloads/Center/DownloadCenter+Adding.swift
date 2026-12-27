@@ -187,7 +187,7 @@ extension DownloadCenter {
         record.startAt = request.startAt; record.speedLimit = request.speedLimit; record.connections = request.connections
         record.checksum = request.checksum; record.paused = request.paused
         if request.afterwards != .nothing { record.afterwards = request.afterwards }
-        if request.fixedName { record.fixedName = true }
+        if request.fixedName { record.fixedName = true } else { record.pageFileStem = request.pageFileStem }
         if request.selection != nil { record.picked = true }
         if let secrets = request.secrets?.supplied(at: request.url), !secrets.isEmpty {
             record.secrets = secrets

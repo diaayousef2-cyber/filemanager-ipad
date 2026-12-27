@@ -122,9 +122,7 @@ extension BrowserModel {
     /// see. `referrer` is the page or player frame that asked.
     func noteResource(_ response: URLResponse, referrer: URL?, in webView: WKWebView, tab: UUID) {
         guard views[tab] === webView, let url = response.url, Self.allowed(url) else { return }
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return }
-        let mime = BrowserMediaKind.from(mime: response.mimeType), path = BrowserMediaKind.from(url: url)
-        let kind = mime.isManifest ? mime : (path.isManifest || mime == .other ? path : mime)
+        let kind = Self.responseMediaKind(response)
         guard kind != .other else { return }
         let http = response as? HTTPURLResponse
         let length = Self.resourceLength(response)
@@ -132,7 +130,7 @@ extension BrowserModel {
             // A short clip (including a range request) is still a complete
             // downloadable resource. Ignore individual adaptive stream chunks.
             guard !Self.mediaSegment(url), http?.statusCode == 200 || http?.statusCode == 206 else { return }
-            guard mime != .other || length != nil else { return }
+            guard BrowserMediaKind.from(mime: response.mimeType) != .other || length != nil else { return }
         }
         var list = discovered[tab] ?? []
         let page = referrer.flatMap { Self.allowed($0) ? $0 : nil } ?? webView.url
@@ -142,11 +140,30 @@ extension BrowserModel {
         if Self.insert(link, into: &list) { discovered[tab] = list }
     }
 
-    func addNavigationMedia(_ response: URLResponse, in webView: WKWebView, tab: UUID) -> BrowserMediaKind {
-        guard views[tab] === webView, let url = response.url, Self.allowed(url) else { return .other }
+    /// Navigation, resources and a background visit must agree. A URL alone can't turn a login or
+    /// error page into media. An opaque attachment can truthfully advertise its format via RFC 6266.
+    static func responseMediaKind(_ response: URLResponse) -> BrowserMediaKind {
+        guard let url = response.url, Self.allowed(url) else { return .other }
+        let http = response as? HTTPURLResponse
+        if let status = http?.statusCode, !(200..<300).contains(status) || status == 204 || status == 205 { return .other }
+        let type = response.mimeType?.lowercased()
+        guard type != "text/html", type != "application/xhtml+xml" else { return .other }
         let mime = BrowserMediaKind.from(mime: response.mimeType)
         let path = BrowserMediaKind.from(url: url)
-        let kind = mime.isManifest ? mime : (path.isManifest || mime == .other ? path : mime)
+        if mime.isManifest { return mime }
+        if path.isManifest { return path }
+        if mime != .other { return mime }
+        if let header = http?.value(forHTTPHeaderField: "Content-Disposition"),
+           let name = ServedName.name(disposition: header, suggested: nil) {
+            let served = BrowserMediaKind.from(fileExtension: (name as NSString).pathExtension)
+            if served != .other { return served }
+        }
+        return path
+    }
+
+    func addNavigationMedia(_ response: URLResponse, in webView: WKWebView, tab: UUID) -> BrowserMediaKind {
+        guard views[tab] === webView, let url = response.url, Self.allowed(url) else { return .other }
+        let kind = Self.responseMediaKind(response)
         guard kind != .other else { return kind }
         let link = MediaLink(url: url, kind: kind, title: Self.mediaTitle(nil, url: url, kind: kind, page: webView.title),
                              page: webView.url, mime: response.mimeType,
@@ -259,8 +276,9 @@ extension BrowserModel {
         var request = DownloadRequest(url: file.url, page: file.page ?? currentPageURL, session: selectedSession, userAgent: file.userAgent ?? userAgents[selectedTab], mediaIntent: true, webFallback: true, privately: privateLibrary)
         // Only the page's own video has the page's name; a player's address rarely says anything.
         if video.files.contains(where: { $0.priority >= 8 }), let title = state.facts?.title ?? tab(selectedTab)?.title, !title.isEmpty {
-            let ending = BrowserMediaKind.from(fileExtension: file.url.pathExtension) == .other ? "mp4" : file.url.pathExtension.lowercased()
-            request.nameHint = DownloadCenter.streamName(title) + (file.height.map { " (\($0)p)" } ?? "") + "." + ending; request.fixedName = true
+            let stem = DownloadCenter.streamName(title) + (file.height.map { " (\($0)p)" } ?? "")
+            request.pageFileStem = stem
+            request.nameHint = DownloadPolicy.pageMediaName(stem, served: file.url.lastPathComponent, mime: nil)
             request.captions = state.captions; request.artwork = state.facts?.picture; request.author = state.facts?.author
         } else if file.title.contains(".") { request.nameHint = file.title }
         start(request, ask: true, size: file.size)

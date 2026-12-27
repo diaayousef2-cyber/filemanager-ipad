@@ -218,12 +218,14 @@ extension PageVisitor: WKNavigationDelegate {
         guard ownsProfile, webView === view else { return decisionHandler(.cancel) }
         if response.isForMainFrame, let url = response.response.url, BrowserModel.allowed(url) {
             // The address is the video itself.
-            let kind = BrowserMediaKind.from(mime: response.response.mimeType)
+            if let http = response.response as? HTTPURLResponse, http.statusCode >= 400 {
+                failure = HTTPStatusError(status: http.statusCode, retryAfter: nil); return decisionHandler(.cancel)
+            }
+            let kind = BrowserModel.responseMediaKind(response.response)
             if kind != .other {
                 _ = BrowserModel.insert(MediaLink(url: url, kind: kind, title: url.lastPathComponent, page: nil, mime: response.response.mimeType, size: BrowserModel.resourceLength(response.response), priority: 22), into: &links)
                 loaded = true; file = true; return decisionHandler(.cancel)
             }
-            if let http = response.response as? HTTPURLResponse, http.statusCode >= 400 { failure = HTTPStatusError(status: http.statusCode, retryAfter: nil) }
         }
         if response.isForMainFrame, !response.canShowMIMEType { file = true }
         decisionHandler(response.canShowMIMEType ? .allow : .cancel)

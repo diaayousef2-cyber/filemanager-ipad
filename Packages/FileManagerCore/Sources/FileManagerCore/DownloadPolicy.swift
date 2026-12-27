@@ -58,6 +58,19 @@ public enum DownloadPolicy {
            !current.media, current != FileKind(extension: ext) { name += "." + ext }
         return name
     }
+    /// A page title names the movie, not its format. Never invent MP4 for an opaque address.
+    /// Keep a more specific member of the same container family, e.g. AAC-only ISO BMFF or Ogg video.
+    public static func pageMediaName(_ stem: String, served: String, mime: String?, container: String? = nil) -> String {
+        let named = (served as NSString).pathExtension.lowercased()
+        let declared = mimeExtensions[mime?.lowercased() ?? ""]
+        let playable: (String) -> Bool = { [.video, .audio].contains(BrowserMediaKind.from(fileExtension: $0)) }
+        let header = declared.flatMap { playable($0) ? $0 : nil } ?? (playable(named) ? named : nil)
+        let sameFamily = (container == "mp4" && ["mp4", "m4v", "m4a", "m4b"].contains(header ?? ""))
+            || (container == "ogg" && ["ogg", "oga", "ogv", "opus"].contains(header ?? ""))
+        let ext = sameFamily ? header : (container ?? header)
+        return filename(stem + (ext.map { "." + $0 } ?? ""), mime: nil)
+    }
+
     private static let mimeExtensions = [
         "video/mp4": "mp4", "application/mp4": "mp4", "video/quicktime": "mov", "video/webm": "webm",
         "video/x-matroska": "mkv", "video/mp2t": "ts", "video/mpeg": "mpeg", "video/ogg": "ogv",

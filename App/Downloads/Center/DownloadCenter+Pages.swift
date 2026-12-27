@@ -26,10 +26,12 @@ extension DownloadCenter {
         } else if record.canUse(.file), let file = (had.flatMap { found.match($0.url, stream: false) }) ?? found.bestFiles?.pick(maximumHeight: settings.quality.height) ?? found.sounds.first {
             record.kind = .file; record.mediaIntent = true; record.source = file.url; record.page = file.page ?? page; record.userAgent = record.userAgent ?? file.userAgent
             if had != nil { record.file?.relink(file.url) } else {
-                let ending = file.url.pathExtension.lowercased()
-                let stem = Self.streamName(record.title ?? file.url.deletingPathExtension().lastPathComponent) + (file.height.map { " (\($0)p)" } ?? "")
-                record.name = DownloadPolicy.filename(stem + "." + (BrowserMediaKind.from(fileExtension: ending) == .other ? (file.kind == .audio ? "m4a" : "mp4") : ending), mime: nil)
-                record.file = FileCheckpoint(url: file.url, name: record.name); record.fixedName = true
+                if record.fixedName != true {
+                    let stem = Self.streamName(record.title ?? file.url.deletingPathExtension().lastPathComponent) + (file.height.map { " (\($0)p)" } ?? "")
+                    record.pageFileStem = stem
+                    record.name = DownloadPolicy.pageMediaName(stem, served: file.url.lastPathComponent, mime: nil)
+                }
+                record.file = FileCheckpoint(url: file.url, name: record.name)
             }
         } else if record.canUse(.player), found.player {
             // Many players ask for a key system only to see what there is. Encrypted media is refused when it comes.

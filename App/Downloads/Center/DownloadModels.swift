@@ -75,7 +75,7 @@ struct DownloadRecord: Codable, Sendable {
     var ownerSession: UUID?
     enum CodingKeys: String, CodingKey {
         case id, created, source, page, session, userAgent, title, kind, mediaIntent, name, destination, selection, record, file, plan, planReference, stream, paused, failure, expired, changed, webFallback, replan, extraction, extractedID, captions, finalForm, finalShifts, terminalItem, terminalBytes, webKitResponse
-        case priority, order, startAt, ignoresSchedule, retryAt, attempts, speedLimit, connections, checksum, uncheckedSum, acceptGaps, partial, afterwards, secrets, wantsLogin, artwork, author, fixedName, lookup, looked, capture, asked, picked
+        case priority, order, startAt, ignoresSchedule, retryAt, attempts, speedLimit, connections, checksum, uncheckedSum, acceptGaps, partial, afterwards, secrets, wantsLogin, artwork, author, fixedName, pageFileStem, lookup, looked, capture, asked, picked
     }
     var stream: StreamProgress?
     var paused = false
@@ -136,6 +136,8 @@ struct DownloadRecord: Codable, Sendable {
     var wantsLogin: Bool?
     /// The person chose the name.
     var fixedName: Bool?
+    /// An automatically chosen title, not a user-forced format.
+    var pageFileStem: String?
     /// Picture and author of a video, for the finished file.
     var artwork: URL?
     var author: String?
@@ -328,6 +330,7 @@ struct DownloadRequest: Sendable {
     var cookies: [HTTPCookie]?
     /// The name was chosen by the person: the server's own does not replace it.
     var fixedName = false
+    var pageFileStem: String?
     var priority = DownloadPriority.normal
     var startAt: Date?
     /// Only put on the list.

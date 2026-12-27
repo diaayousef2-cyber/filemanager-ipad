@@ -25,6 +25,32 @@ class Handler(SimpleHTTPRequestHandler):
     def fixture(self, head):
         address = urlsplit(self.path)
         path = address.path
+        if path.startswith("/native-interop/"):
+            # Ordinary publisher declarations. Payload is our committed, synthetic video-only VP9 fixture.
+            kind = path.removeprefix("/native-interop/")
+            if kind == "live-enabled":
+                import os
+                return self.send_fixture(os.getenv("FM_NATIVE_DOWNLOAD_LIVE", "0").encode(), "text/plain", head)
+            if kind == "hints":
+                page = b"""<!doctype html><title>Native declarations</title><base href="/native-interop/">
+                <link rel="enclosure" href="enclosed" type="video/webm">
+                <a href="offered" download="Synthetic bars.webm">Download</a>
+                <a href="opaque?MIME_TYPE=nope&amp;MIME_TYPE=video%2Fwebm">Other format</a>
+                <link id="later" rel="enclosure" href="late">
+                <a href="not-media" download="notes.pdf">PDF</a>
+                <script>addEventListener('load',()=>setTimeout(()=>document.querySelector('#later').type='video/webm',500));</script>"""
+                return self.send_fixture(page, "text/html", head)
+            if kind == "player":
+                return self.send_fixture(b'<!doctype html><title>Synthetic bars</title><video preload="none"><source src="payload" type="video/webm"></video>', "text/html", head)
+            if kind == "missing.webm":
+                return self.send_fixture(b"missing", "video/webm", head, status=404, allow_ranges=False)
+            if kind == "page.webm":
+                return self.send_fixture(b"<!doctype html><title>Information</title>", "text/html", head)
+            if kind in ("enclosed","offered","opaque","late","payload","attachment"):
+                data = (Path(self.directory) / "Streams" / "webm" / "video.webm").read_bytes()
+                fields = {"Content-Disposition": "attachment; filename*=UTF-8''Test%20clip.webm"} if kind == "attachment" else {}
+                return self.send_fixture(data, "application/octet-stream", head, extra=fields)
+            self.send_error(404); return True
         if path == "/browser-media/packed-page":
             return self.send_fixture(b'<!doctype html><title>Packed page</title><iframe src="http://localhost:8765/browser-media/packed-player"></iframe>', "text/html", head)
         if path == "/browser-media/packed-player":
