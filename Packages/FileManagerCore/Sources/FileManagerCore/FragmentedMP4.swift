@@ -516,7 +516,9 @@ public final class PackedAudioSource: MediaSampleSource {
             let header = window.withUnsafeBytes { AudioFrameHeader.parse($0, preferring: config?.codec) }
             guard let header else { try input.skip(1); continue }
             let frame = try input.read(header.length)
-            guard frame.count == header.length else { return nil }
+            // A recognized frame promised these bytes. Treating a short read as EOF would
+            // let the muxer publish a valid-looking file containing only the preceding frames.
+            guard frame.count == header.length else { throw FMError.invalidData }
             if config == nil || config?.config != header.config || config?.sampleRate != header.sampleRate {
                 guard header.independent else { continue }
                 if tracks.isEmpty { tracks.append(MediaTrack(kind: .audio, timescale: UInt32(header.sampleRate))) }

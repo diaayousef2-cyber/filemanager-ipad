@@ -53,6 +53,21 @@ final class FragmentStreamingTests: XCTestCase {
         }
     }
 
+    func testPackedAudioAdvertisedButIncompleteFrameCannotPublishValidPrefix() throws {
+        // Generated ADTS header: 16-byte frame (7 header + 9 payload); no decoder needed.
+        let payload = Data(repeating: 0xE5, count: 9)
+        let frame = Data([0xFF, 0xF1, 0x4C, 0x80, 0x02, 0x1F, 0xFC]) + payload
+        let complete = PackedAudioSource(DataByteSource(frame))
+        XCTAssertEqual(try complete.next()?.data, payload)
+        XCTAssertNil(try complete.next())
+
+        let truncated = frame + Data(frame.prefix(10))
+        let muxer = MP4Muxer(inputs: [MP4Muxer.Input(kinds: [.audio]) { PackedAudioSource(DataByteSource(truncated)) }])
+        XCTAssertThrowsError(try muxer.prepare())
+        XCTAssertNil(muxer.summary)
+        XCTAssertThrowsError(try muxer.reader())
+    }
+
     func testFirstSamplesDoNotRequireReadingGigabyteMdat() throws {
         let size: UInt32 = 1_048_576
         let moov = movie([track(1, "vide", scale: 30)])
