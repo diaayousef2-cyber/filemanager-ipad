@@ -58,17 +58,29 @@ public struct AlbumEdit: Equatable, Sendable {
         return back(\.name) && back(\.parentID) && back(\.appearance) && back(\.entries) && back(\.shortcutStyles) && back(\.cover)
             && back(\.mode) && back(\.slides) && back(\.rules) && back(\.transition) && back(\.music) && back(\.nested) && back(\.place)
     }
+    // Count *parents*, not the album itself: a legal breadcrumb may have 129 entries.
+    static let maximumParents = 128
+    static func reachesRoot(_ album: FileAlbum, parents: [UUID: UUID?]) -> Bool {
+        var cursor = album.parentID, depth = 0
+        while let parent = cursor {
+            guard depth < maximumParents, let next = parents[parent] else { return false }
+            depth += 1; cursor = next  // a cycle cannot reach nil, and is bounded by the same limit
+        }
+        return true
+    }
     /// Every album lies in one that exists, and none in itself.
     public static func connected(_ albums: [FileAlbum]) -> Bool {
         let parents = Dictionary(albums.map { ($0.id, $0.parentID) }, uniquingKeysWith: { first, _ in first })
-        for album in albums where album.parentID != nil {
-            var seen: Set<UUID> = [album.id], cursor = album.parentID
-            while let parent = cursor {
-                guard seen.count <= 128, seen.insert(parent).inserted, let next = parents[parent] else { return false }
-                cursor = next
-            }
+        return parents.count == albums.count && albums.allSatisfy { reachesRoot($0, parents: parents) }
+    }
+    /// Called after salvaging individual records. Build one index for the whole recovery,
+    /// not one copy of the entire catalog for each album with a parent.
+    static func repairDisconnectedParents(in albums: inout [FileAlbum]) {
+        var parents = Dictionary(albums.map { ($0.id, $0.parentID) }, uniquingKeysWith: { first, _ in first })
+        for index in albums.indices where albums[index].parentID != nil && !reachesRoot(albums[index], parents: parents) {
+            albums[index].parentID = nil
+            parents.updateValue(nil, forKey: albums[index].id)
         }
-        return true
     }
 }
 
@@ -92,8 +104,10 @@ extension FileAlbum {
     /// The albums from the outermost to `id`. Empty when it does not exist.
     public static func chain(to id: UUID, in albums: [Self]) -> [Self] {
         let index = Dictionary(albums.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var chain: [Self] = [], next: UUID? = id
-        while let current = next, let album = index[current], chain.count < 128 { chain.append(album); next = album.parentID }
+        var chain: [Self] = [], next: UUID? = id, seen = Set<UUID>()
+        while let current = next, chain.count <= AlbumEdit.maximumParents, seen.insert(current).inserted, let album = index[current] {
+            chain.append(album); next = album.parentID
+        }
         return chain.reversed()
     }
 }

@@ -118,10 +118,7 @@ public actor PublicPlaylistStore {
             return (try? FileAlbum.validate([alone], privateMode: false)) != nil && seen.insert(album.id).inserted
         }
         // Albums whose place is gone, or that lie in themselves, come to the top.
-        for index in albums.indices where albums[index].parentID != nil {
-            let chain = FileAlbum.chain(to: albums[index].id, in: albums)
-            if chain.first?.parentID != nil { albums[index].parentID = nil }
-        }
+        AlbumEdit.repairDisconnectedParents(in: &albums)
         return albums
     }
     public func load() throws -> [FileAlbum] { try file.load() }

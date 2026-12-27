@@ -3,6 +3,25 @@ import XCTest
 
 /// Albums inside an album are arranged by hand like its files.
 final class AlbumOrderTests: XCTestCase {
+    func testDeepButValidBreadcrumbSurvivesRepairOfADifferentAlbum() async throws {
+        var albums = [FileAlbum(name: "Root")]
+        for depth in 1...128 { albums.append(FileAlbum(name: "Level \(depth)", parentID: albums.last?.id)) }
+        let leaf = try XCTUnwrap(albums.last)
+        XCTAssertNoThrow(try FileAlbum.validate(albums, privateMode: false))
+        XCTAssertEqual(FileAlbum.chain(to: leaf.id, in: albums).map(\.id), albums.map(\.id))
+        XCTAssertThrowsError(try FileAlbum.validate(albums + [FileAlbum(name: "One too deep", parentID: leaf.id)], privateMode: false))
+        let orphan = FileAlbum(name: "Lost parent", parentID: UUID())
+        let fm = FileManager.default, dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("albums.json"), original = try JSONEncoder().encode(albums + [orphan])
+        try original.write(to: file)
+        let store = PublicPlaylistStore(url: file), restored = try await store.load()
+        XCTAssertEqual(Array(restored.prefix(albums.count)), albums, "Do not detach a valid deep leaf while fixing a different record")
+        XCTAssertEqual(restored.last?.id, orphan.id); XCTAssertNil(restored.last?.parentID)
+        XCTAssertEqual(try Data(contentsOf: file), original, "Salvaging must not overwrite the original")
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent("albums damaged.json")), original)
+    }
     func testNestedAlbumsKeepTheOrderGivenByHand() throws {
         let top = FileAlbum(name: "Top"), names = ["c", "a", "b"].map { FileAlbum(name: $0, parentID: top.id) }
         var albums = [top] + names

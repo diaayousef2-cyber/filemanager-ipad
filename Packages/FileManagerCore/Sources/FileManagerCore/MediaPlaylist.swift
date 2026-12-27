@@ -436,11 +436,7 @@ public struct FileAlbum: Codable, Identifiable, Equatable, Sendable {
             guard !list.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   list.name.utf8.count <= 256, list.slides.isFinite, (1...3600).contains(list.slides),
                   entries.count == list.entries.count, list.appearance?.valid ?? true else { throw FMError.invalidData }
-            var seen: Set<UUID> = [list.id], cursor = list.parentID
-            while let parent = cursor {
-                guard seen.count <= 128, seen.insert(parent).inserted, let next = parents[parent] else { throw FMError.invalidData }
-                cursor = next
-            }
+            guard AlbumEdit.reachesRoot(list, parents: parents) else { throw FMError.invalidData }
             for entry in list.entries { try check(entry) }
             if let music = list.music { try check(music) }
             if let cover = list.cover { guard cover.valid else { throw FMError.invalidData }; try check(cover.source) }
