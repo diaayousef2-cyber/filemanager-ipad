@@ -1,0 +1,12 @@
+name: Audit4 runner provenance
+on:
+  push:
+    branches: ['bench/audit4-runner-provenance']
+permissions:
+  contents: read
+jobs:
+  provenance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 Tests/Host/bench_slots_tests.py
