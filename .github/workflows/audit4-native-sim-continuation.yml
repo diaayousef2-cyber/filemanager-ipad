@@ -1,0 +1,676 @@
+name: Audit4 updated prebuilt simulator continuation
+on:
+  push:
+    branches: ['bench/audit4-native-sim-continuation']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: audit4-native-sim-continuation
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: xcode-27
+    timeout-minutes: 340
+    env:
+      FM_SIM_SIZE: '11-inch'
+      FM_PREBUILT_TESTS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 5a490d5c1eba5cef6942119db4a178d3760508e8
+      - uses: ./.github/actions/prepare
+        with:
+          test-only: 'true'
+      - name: Boot simulator before downloading products or running tests
+        id: boot
+        timeout-minutes: 14
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/audit4-continuation/boot
+          exec > >(tee build/audit4-continuation/boot/boot.log) 2>&1
+          xcodebuild -version
+          sysctl -n vm.loadavg
+          device=$(perl -e 'alarm shift; exec @ARGV or exit 127' 90 bash scripts/simulator-device.sh)
+          test -n "$device"
+          printf '%s\n' "$device" > build/device.txt
+          perl -e 'alarm shift; exec @ARGV or exit 127' 120 xcrun simctl boot "$device" || echo "Checking boot status"
+          perl -e 'alarm shift; exec @ARGV or exit 127' 540 xcrun simctl bootstatus "$device" -b
+          perl -e 'alarm shift; exec @ARGV or exit 127' 45 xcrun simctl spawn "$device" launchctl list > build/audit4-continuation/boot/services.txt
+          sysctl -n vm.loadavg
+      - uses: actions/download-artifact@v4
+        timeout-minutes: 10
+        with:
+          name: FileManager-audit4-updated-simulator-products
+          run-id: 52142133910
+          github-token: ${{ github.token }}
+          path: build
+      - name: Unpack exact prebuilt products
+        id: products
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/TestDerivedData/Build
+          tar -xzf build/SimulatorProducts.tar.gz -C build/TestDerivedData/Build
+          python3 - <<'PY'
+          import json,pathlib,platform,subprocess
+          root=pathlib.Path("build/TestDerivedData/Build/Products")
+          m=json.loads((root/"filemanager-test-build.json").read_text())
+          def out(*a): return subprocess.check_output(a,text=True).strip()
+          assert m["commit"] == out("git","rev-parse","HEAD") == "5a490d5c1eba5cef6942119db4a178d3760508e8"
+          assert (m["xcode"],m["sdk"],m["arch"]) == (out("xcodebuild","-version"),out("xcrun","--sdk","iphonesimulator","--show-sdk-version"),platform.machine())
+          name=m["xctestrun"]
+          assert pathlib.Path(name).name==name and name.endswith(".xctestrun") and (root/name).is_file()
+          print("Verified prebuilt app and test products",m["commit"])
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        timeout-minutes: 3
+        with:
+          name: audit4-continuation-boot
+          path: build/audit4-continuation/boot
+          if-no-files-found: warn
+      - name: focus (5 selected tests)
+        id: focus
+        if: ${{ !cancelled() && steps.products.outcome == 'success' }}
+        timeout-minutes: 10
+        env:
+          FM_NATIVE_DOWNLOAD_LIVE: '0'
+          FM_TOUR_MINUTES: '8'
+          TARGET: 'FileManagerTests'
+          EXPECTED: '5'
+          SCOPE: >-
+            FileManagerTests/DownloadIntegrityTests/testNoContentMayRepresentAnEmptyOptionalSubtitleInterval,FileManagerTests/DownloadIntegrityTests/testNoContentCannotStandInForRequiredOrNonemptyBytes,FileManagerTests/DownloadIntegrityTests/testPaddedUnknownTotalAdmitsAnExactByteRange,FileManagerTests/DownloadIntegrityTests/testUnknownTotalStillRejectsWrongIntervalsAndByteCounts,FileManagerTests/DownloadIntegrityTests/testLongDASHPaddedUnknownTotalKeepsOneWholeUnversionedTrack
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="build/audit4-continuation/focus"
+          mkdir -p "$out"
+          printf '%s\n' "$SCOPE" > "$out/selected.txt"
+          rc=0
+          bash scripts/test-apple.sh "$TARGET" "$SCOPE" > >(tee "$out/console.log") 2>&1 || rc=$?
+          printf '%s\n' "$rc" > "$out/exit.txt"
+          if [ -f build/xcodebuild.log ]; then cp build/xcodebuild.log "$out/xcodebuild.log"; fi
+          if [ -f build/web-fixture.log ]; then cp build/web-fixture.log "$out/fixture.log"; fi
+          if [ -d build/SimulatorTests.xcresult ]; then
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results summary --path build/SimulatorTests.xcresult > "$out/summary.json"
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results tests --path build/SimulatorTests.xcresult > "$out/tests.json" || true
+          fi
+          python3 - "$out/summary.json" "$EXPECTED" "$rc" <<'PY'
+          import json,os,pathlib,sys
+          p=pathlib.Path(sys.argv[1]); expected=int(sys.argv[2]); rc=int(sys.argv[3])
+          if not p.is_file(): raise SystemExit("No actual test result summary")
+          d=json.loads(p.read_text()); counts=[int(d.get(k,0)) for k in ["passedTests","failedTests","skippedTests"]]
+          print("Observed pass/fail/skip",counts,"expected",expected)
+          if sum(counts)>=expected and sum(counts[:2])>=expected:
+              with open(os.environ["GITHUB_OUTPUT"],"a") as f: f.write("executed=true\n")
+          if sum(counts)<expected or counts[1] or counts[2] or rc: raise SystemExit("Not all selected methods passed")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.focus.outcome != 'skipped' }}
+        timeout-minutes: 4
+        with:
+          name: audit4-updated-focus
+          path: build/audit4-continuation/focus
+          if-no-files-found: warn
+      - name: live-1 (9 selected tests)
+        id: live_1
+        if: ${{ !cancelled() && steps.focus.outputs.executed == 'true' }}
+        timeout-minutes: 25
+        env:
+          FM_NATIVE_DOWNLOAD_LIVE: '1'
+          FM_TOUR_MINUTES: '23'
+          TARGET: 'FileManagerTests'
+          EXPECTED: '9'
+          SCOPE: >-
+            FileManagerTests/NativeIndependentHLSTests/testDryusdanFrPublishedVideoRanges,FileManagerTests/NativeIndependentHLSTests/testEchirollesFrPublishedVideoRanges,FileManagerTests/NativeIndependentHLSTests/testVideoNycPublishedVideoRanges,FileManagerTests/NativeIndependentHLSTests/testZatImPublishedVideoRanges,FileManagerTests/NativeIndependentHLSTests/testTubefreeOrgPublishedVideoRanges,FileManagerTests/NativeIndependentHLSTests/testShendrickNetPublishedVideoRanges,FileManagerTests/NativeIndependentHLSTests/testPeertubeTvPublishedVideoRanges,FileManagerTests/NativeIndependentHLSTests/testVhskyCzPublishedVideoRanges,FileManagerTests/NativeIndependentHLSTests/testFedimovieComPublishedVideoRanges
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="build/audit4-continuation/live-1"
+          mkdir -p "$out"
+          printf '%s\n' "$SCOPE" > "$out/selected.txt"
+          rc=0
+          bash scripts/test-apple.sh "$TARGET" "$SCOPE" > >(tee "$out/console.log") 2>&1 || rc=$?
+          printf '%s\n' "$rc" > "$out/exit.txt"
+          if [ -f build/xcodebuild.log ]; then cp build/xcodebuild.log "$out/xcodebuild.log"; fi
+          if [ -f build/web-fixture.log ]; then cp build/web-fixture.log "$out/fixture.log"; fi
+          if [ -d build/SimulatorTests.xcresult ]; then
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results summary --path build/SimulatorTests.xcresult > "$out/summary.json"
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results tests --path build/SimulatorTests.xcresult > "$out/tests.json" || true
+          fi
+          python3 - "$out/summary.json" "$EXPECTED" "$rc" <<'PY'
+          import json,os,pathlib,sys
+          p=pathlib.Path(sys.argv[1]); expected=int(sys.argv[2]); rc=int(sys.argv[3])
+          if not p.is_file(): raise SystemExit("No actual test result summary")
+          d=json.loads(p.read_text()); counts=[int(d.get(k,0)) for k in ["passedTests","failedTests","skippedTests"]]
+          print("Observed pass/fail/skip",counts,"expected",expected)
+          if sum(counts)>=expected and sum(counts[:2])>=expected:
+              with open(os.environ["GITHUB_OUTPUT"],"a") as f: f.write("executed=true\n")
+          if sum(counts)<expected or counts[1] or counts[2] or rc: raise SystemExit("Not all selected methods passed")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.live_1.outcome != 'skipped' }}
+        timeout-minutes: 4
+        with:
+          name: audit4-updated-live-1
+          path: build/audit4-continuation/live-1
+          if-no-files-found: warn
+      - name: live-2 (9 selected tests)
+        id: live_2
+        if: ${{ !cancelled() && steps.focus.outputs.executed == 'true' }}
+        timeout-minutes: 25
+        env:
+          FM_NATIVE_DOWNLOAD_LIVE: '1'
+          FM_TOUR_MINUTES: '23'
+          TARGET: 'FileManagerTests'
+          EXPECTED: '9'
+          SCOPE: >-
+            FileManagerTests/NativeIndependentHLSTests/testKodcastComPublishedVideoRanges,FileManagerTests/NativeIndependentHLSTests/testLw1AtPublishedVideoRanges,FileManagerTests/NativeIndependentHLSTests/testCommunitymediaVideoPublishedVideoRanges,FileManagerTests/NativeIndependentHLSTests/testFediverseTvPublishedVideoRanges,FileManagerTests/NativeIndependentHLSTests/testDomainepublicNetPublishedVideoRanges,FileManagerTests/NativeIndependentHLSTests/testPeertubeUnoPublishedVideoRanges,FileManagerTests/NativeIndependentHLSTests/testOpenstreetmapFrPublishedVideoRanges,FileManagerTests/NativeIndependentHLSTests/testYeswikiNetPublishedVideoRanges,FileManagerTests/NativeIndependentHLSTests/testSuddenNinjaPublishedVideoRanges
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="build/audit4-continuation/live-2"
+          mkdir -p "$out"
+          printf '%s\n' "$SCOPE" > "$out/selected.txt"
+          rc=0
+          bash scripts/test-apple.sh "$TARGET" "$SCOPE" > >(tee "$out/console.log") 2>&1 || rc=$?
+          printf '%s\n' "$rc" > "$out/exit.txt"
+          if [ -f build/xcodebuild.log ]; then cp build/xcodebuild.log "$out/xcodebuild.log"; fi
+          if [ -f build/web-fixture.log ]; then cp build/web-fixture.log "$out/fixture.log"; fi
+          if [ -d build/SimulatorTests.xcresult ]; then
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results summary --path build/SimulatorTests.xcresult > "$out/summary.json"
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results tests --path build/SimulatorTests.xcresult > "$out/tests.json" || true
+          fi
+          python3 - "$out/summary.json" "$EXPECTED" "$rc" <<'PY'
+          import json,os,pathlib,sys
+          p=pathlib.Path(sys.argv[1]); expected=int(sys.argv[2]); rc=int(sys.argv[3])
+          if not p.is_file(): raise SystemExit("No actual test result summary")
+          d=json.loads(p.read_text()); counts=[int(d.get(k,0)) for k in ["passedTests","failedTests","skippedTests"]]
+          print("Observed pass/fail/skip",counts,"expected",expected)
+          if sum(counts)>=expected and sum(counts[:2])>=expected:
+              with open(os.environ["GITHUB_OUTPUT"],"a") as f: f.write("executed=true\n")
+          if sum(counts)<expected or counts[1] or counts[2] or rc: raise SystemExit("Not all selected methods passed")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.live_2.outcome != 'skipped' }}
+        timeout-minutes: 4
+        with:
+          name: audit4-updated-live-2
+          path: build/audit4-continuation/live-2
+          if-no-files-found: warn
+      - name: live-3 (9 selected tests)
+        id: live_3
+        if: ${{ !cancelled() && steps.focus.outputs.executed == 'true' }}
+        timeout-minutes: 25
+        env:
+          FM_NATIVE_DOWNLOAD_LIVE: '1'
+          FM_TOUR_MINUTES: '23'
+          TARGET: 'FileManagerTests'
+          EXPECTED: '9'
+          SCOPE: >-
+            FileManagerTests/NativeIndependentHLSTests/testAquilenetFrPublishedVideoRanges,FileManagerTests/NativeIndependentHLSTests/testDallianceNetworkPublishedVideoRanges,FileManagerTests/NativeIndependentHLSTests/testJacksonchen666ComPublishedVideoRanges,FileManagerTests/NativeIndependentHLSTests/testMfratersNetPublishedVideoRanges,FileManagerTests/NativeIndependentHLSTests/testPeertubeChPublishedVideoRanges,FileManagerTests/NativeDownloadSiteMatrixLiveTests/test05AppleBipBopActualReferencePlayer,FileManagerTests/NativeDownloadSiteMatrixLiveTests/test01FlowPickTwoShortTransportSegments,FileManagerTests/NativeDownloadSiteMatrixLiveTests/test02XXFVisiblePublishedAdaptivePattern,FileManagerTests/NativeDownloadSiteMatrixLiveTests/test03SampleFilesSingleFMP4InitializationAndFragments
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="build/audit4-continuation/live-3"
+          mkdir -p "$out"
+          printf '%s\n' "$SCOPE" > "$out/selected.txt"
+          rc=0
+          bash scripts/test-apple.sh "$TARGET" "$SCOPE" > >(tee "$out/console.log") 2>&1 || rc=$?
+          printf '%s\n' "$rc" > "$out/exit.txt"
+          if [ -f build/xcodebuild.log ]; then cp build/xcodebuild.log "$out/xcodebuild.log"; fi
+          if [ -f build/web-fixture.log ]; then cp build/web-fixture.log "$out/fixture.log"; fi
+          if [ -d build/SimulatorTests.xcresult ]; then
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results summary --path build/SimulatorTests.xcresult > "$out/summary.json"
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results tests --path build/SimulatorTests.xcresult > "$out/tests.json" || true
+          fi
+          python3 - "$out/summary.json" "$EXPECTED" "$rc" <<'PY'
+          import json,os,pathlib,sys
+          p=pathlib.Path(sys.argv[1]); expected=int(sys.argv[2]); rc=int(sys.argv[3])
+          if not p.is_file(): raise SystemExit("No actual test result summary")
+          d=json.loads(p.read_text()); counts=[int(d.get(k,0)) for k in ["passedTests","failedTests","skippedTests"]]
+          print("Observed pass/fail/skip",counts,"expected",expected)
+          if sum(counts)>=expected and sum(counts[:2])>=expected:
+              with open(os.environ["GITHUB_OUTPUT"],"a") as f: f.write("executed=true\n")
+          if sum(counts)<expected or counts[1] or counts[2] or rc: raise SystemExit("Not all selected methods passed")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.live_3.outcome != 'skipped' }}
+        timeout-minutes: 4
+        with:
+          name: audit4-updated-live-3
+          path: build/audit4-continuation/live-3
+          if-no-files-found: warn
+      - name: live-4 (9 selected tests)
+        id: live_4
+        if: ${{ !cancelled() && steps.focus.outputs.executed == 'true' }}
+        timeout-minutes: 25
+        env:
+          FM_NATIVE_DOWNLOAD_LIVE: '1'
+          FM_TOUR_MINUTES: '23'
+          TARGET: 'FileManagerTests'
+          EXPECTED: '9'
+          SCOPE: >-
+            FileManagerTests/NativeDownloadSiteMatrixLiveTests/test06PBSSeparatePictureTrackCMAF,FileManagerTests/NativeDownloadSiteMatrixLiveTests/test07ClipmothSilentPracticePlayer,FileManagerTests/NativeDownloadSourceSiteLiveTests/test03CastBuddyOfferedShakaSeparatePictureOnly,FileManagerTests/NativeDownloadAdaptiveLiveTests/testLoremfileSyntheticTwoRenditionHLSProducesComplete360pMovie,FileManagerTests/NativeDownloadAdaptiveLiveTests/testDASHIFVideoOnlyWAVETimelinePublishesOriginalThirtySeconds,FileManagerTests/NativeVariedTransportTests/testTelecomParisOnDemandVideoOnlySegmentBase,FileManagerTests/NativeDownloadLiveTests/testWPTTinySyntheticMovieFromPastedURL,FileManagerTests/NativeDownloadLiveTests/testNASALunarRoverFromWikimediaFileDescription,FileManagerTests/NativeDownloadExpandedLiveTests/testTrueFileSizePastedSilentMatchesPublishedSHA256
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="build/audit4-continuation/live-4"
+          mkdir -p "$out"
+          printf '%s\n' "$SCOPE" > "$out/selected.txt"
+          rc=0
+          bash scripts/test-apple.sh "$TARGET" "$SCOPE" > >(tee "$out/console.log") 2>&1 || rc=$?
+          printf '%s\n' "$rc" > "$out/exit.txt"
+          if [ -f build/xcodebuild.log ]; then cp build/xcodebuild.log "$out/xcodebuild.log"; fi
+          if [ -f build/web-fixture.log ]; then cp build/web-fixture.log "$out/fixture.log"; fi
+          if [ -d build/SimulatorTests.xcresult ]; then
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results summary --path build/SimulatorTests.xcresult > "$out/summary.json"
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results tests --path build/SimulatorTests.xcresult > "$out/tests.json" || true
+          fi
+          python3 - "$out/summary.json" "$EXPECTED" "$rc" <<'PY'
+          import json,os,pathlib,sys
+          p=pathlib.Path(sys.argv[1]); expected=int(sys.argv[2]); rc=int(sys.argv[3])
+          if not p.is_file(): raise SystemExit("No actual test result summary")
+          d=json.loads(p.read_text()); counts=[int(d.get(k,0)) for k in ["passedTests","failedTests","skippedTests"]]
+          print("Observed pass/fail/skip",counts,"expected",expected)
+          if sum(counts)>=expected and sum(counts[:2])>=expected:
+              with open(os.environ["GITHUB_OUTPUT"],"a") as f: f.write("executed=true\n")
+          if sum(counts)<expected or counts[1] or counts[2] or rc: raise SystemExit("Not all selected methods passed")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.live_4.outcome != 'skipped' }}
+        timeout-minutes: 4
+        with:
+          name: audit4-updated-live-4
+          path: build/audit4-continuation/live-4
+          if-no-files-found: warn
+      - name: live-5 (9 selected tests)
+        id: live_5
+        if: ${{ !cancelled() && steps.focus.outputs.executed == 'true' }}
+        timeout-minutes: 25
+        env:
+          FM_NATIVE_DOWNLOAD_LIVE: '1'
+          FM_TOUR_MINUTES: '23'
+          TARGET: 'FileManagerTests'
+          EXPECTED: '9'
+          SCOPE: >-
+            FileManagerTests/NativeDownloadExpandedLiveTests/testQAbleDetectedMediaSavesSyntheticSyncPattern,FileManagerTests/NativeDownloadExpandedLiveTests/testToolPeasyPublicCC0PastedFile,FileManagerTests/NativeDownloadExpandedLiveTests/testExampleFileDetectedCreatorOriginalStereoCalibration,FileManagerTests/NativeDownloadExpandedLiveTests/testLoremSpaceNativeFileSelectionFromActualRelativeAnchor,FileManagerTests/NativeDownloadLargeSiteLiveTests/test02NOAASpecifiedNoMusicVersionNotTheAdjacentSoundtrack,FileManagerTests/NativeVariedTransportTests/testTestFilesSilentThreeSeconds,FileManagerTests/NativeVariedTransportTests/testKreativOriginalSilentBlue,FileManagerTests/NativeVariedTransportTests/testSampleFilePublished240pWithoutAudio,FileManagerTests/NativeVariedTransportTests/testSampleLibThirtyThreeMBVerticalNaturalSurf
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="build/audit4-continuation/live-5"
+          mkdir -p "$out"
+          printf '%s\n' "$SCOPE" > "$out/selected.txt"
+          rc=0
+          bash scripts/test-apple.sh "$TARGET" "$SCOPE" > >(tee "$out/console.log") 2>&1 || rc=$?
+          printf '%s\n' "$rc" > "$out/exit.txt"
+          if [ -f build/xcodebuild.log ]; then cp build/xcodebuild.log "$out/xcodebuild.log"; fi
+          if [ -f build/web-fixture.log ]; then cp build/web-fixture.log "$out/fixture.log"; fi
+          if [ -d build/SimulatorTests.xcresult ]; then
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results summary --path build/SimulatorTests.xcresult > "$out/summary.json"
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results tests --path build/SimulatorTests.xcresult > "$out/tests.json" || true
+          fi
+          python3 - "$out/summary.json" "$EXPECTED" "$rc" <<'PY'
+          import json,os,pathlib,sys
+          p=pathlib.Path(sys.argv[1]); expected=int(sys.argv[2]); rc=int(sys.argv[3])
+          if not p.is_file(): raise SystemExit("No actual test result summary")
+          d=json.loads(p.read_text()); counts=[int(d.get(k,0)) for k in ["passedTests","failedTests","skippedTests"]]
+          print("Observed pass/fail/skip",counts,"expected",expected)
+          if sum(counts)>=expected and sum(counts[:2])>=expected:
+              with open(os.environ["GITHUB_OUTPUT"],"a") as f: f.write("executed=true\n")
+          if sum(counts)<expected or counts[1] or counts[2] or rc: raise SystemExit("Not all selected methods passed")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.live_5.outcome != 'skipped' }}
+        timeout-minutes: 4
+        with:
+          name: audit4-updated-live-5
+          path: build/audit4-continuation/live-5
+          if-no-files-found: warn
+      - name: prior-1 (125 selected tests)
+        id: prior_1
+        if: ${{ !cancelled() && steps.focus.outputs.executed == 'true' }}
+        timeout-minutes: 40
+        env:
+          FM_NATIVE_DOWNLOAD_LIVE: '0'
+          FM_TOUR_MINUTES: '38'
+          TARGET: 'FileManagerTests'
+          EXPECTED: '125'
+          SCOPE: >-
+            FileManagerTests/PlaybackTests/testExternalCaptionWindowSurvivesClockTicksButNotSeekDelayOrFileReplacement,FileManagerTests/PlaybackTests/testSavedStreamsAndReferenceSeekTenTimesWithAVisibleFrame,FileManagerTests/PlaybackTests/testEncryptedRangeNeverAcknowledgesSyntheticEOF,FileManagerTests/PlaybackTests/testEntirePrivatePCMStreamDecodesBeyond24MiB,FileManagerTests/PlaybackTests/testLargePrivateVideoPlaysAndSeeks,FileManagerTests/PlaybackTests/testPrivateSavedStreamPlaysFromTheLibraryWithoutPlaintext,FileManagerTests/PlaybackTests/testExternalSubtitlesBesideTheVideoFollowTimeAndDelay,FileManagerTests/PlaybackTests/testResumePositionsRememberLongMediaAndForgetFinishedOnes,FileManagerTests/PlaybackTests/testABLoopReturnsToItsStartWhilePlaying,FileManagerTests/PlaybackTests/testABLoopSetWherePlaybackIsGoesBackAtOnceAndHolds,FileManagerTests/PlaybackTests/testWholeItemRepeatPlaysOnWithoutEnding,FileManagerTests/PlaybackTests/testLoopCompositionKeepsAudioSampleBoundaries,FileManagerTests/PlaybackTests/testNewestScrubWinsAcrossLoopBuildAndPause,FileManagerTests/PlaybackTests/testPausedRepeatLastFrameAndLiveSlider,FileManagerTests/PlaybackTests/testPictureMatchesTheClockInLoopsAndAfterSeeks,FileManagerTests/PlaybackTests/testShortRepeatingClipStartsAtOnce,FileManagerTests/PlaybackTests/testClockFollowsAfterSeeksWithALoopStartSet,FileManagerTests/PlaybackTests/testEditorPreviewShowsTheEditedTimelineAndSize,FileManagerTests/PlaybackTests/testOutputSizeForEveryRotationAndCrop,FileManagerTests/PlaybackTests/testSyncedWindowsSeekPauseAndChangeSpeedTogether,FileManagerTests/PlaybackTests/testSleepTimerAtEndOfItemPausesInsteadOfAdvancing,FileManagerTests/BrowserControlsTests/testStatusBarClearanceAddsOnlyTheMissingInset,FileManagerTests/BrowserControlsTests/testDarkAppearanceIsPresentBeforeThePageHeadRuns,FileManagerTests/BrowserControlsTests/testPinnedTabsStayFirstAndSurviveClosingTheOthers,FileManagerTests/BrowserControlsTests/testBackLeavesAPinnedTabAloneAndItsLinksKeepTheirOrder,FileManagerTests/BrowserControlsTests/testASignInDiffersFromACounter,FileManagerTests/BrowserControlsTests/testSavedWebsiteDataMakesRoomForNewWebsites,FileManagerTests/BrowserControlsTests/testAddressRoutingAndScopedTabOrder,FileManagerTests/BrowserControlsTests/testHistoryOpenReportsAdmissionAndKeepsClosedEntryUntilItCanReopen,FileManagerTests/BrowserControlsTests/testOpeningStaleSearchMatchDoesNotLeaveTheCurrentSession,FileManagerTests/BrowserControlsTests/testRecentlyClosedCannotCrossProfilesOrResurrectAfterAHistoryClear,FileManagerTests/BrowserControlsTests/testCloseAllUndoRestoresAllFortyTabsAndNeverConsumesDifferentEmptyTab,FileManagerTests/BrowserControlsTests/testPartialSiteSettingsAreUsedAndTheSavedOriginalIsKeptBesideTheNewOne,FileManagerTests/BrowserControlsTests/testUndoRestoresOriginalOpenerAfterDraggingAChildBeforeItsParent,FileManagerTests/BrowserControlsTests/testTranslationFailureRestoresTheVisibleDOMButNotALaterPageEdit,FileManagerTests/BrowserControlsTests/testWebKitAppendsAnExplicitNextPageWithoutReplacingTheDocument,FileManagerTests/BrowserControlsTests/testVaultProfilesCheckpointAndRestoreCookieAndWebsiteStorage,FileManagerTests/BrowserControlsTests/testErasingOnePrivateOriginPreservesAnotherOpenOriginsNewestEdit,FileManagerTests/BrowserControlsTests/testPaneReplacementAndClosingRemainConsistentDuringRepeatedDrags,FileManagerTests/BrowserControlsTests/testPersistentProfilesAndIncognitoSiteDataIsolation,FileManagerTests/BrowserControlsTests/testWebKitControlsThemeAdRuleHistoryAndPopupOpener,FileManagerTests/BrowserControlsTests/testQueuedDownloadUsesItsOwnProfileAndRestoresReceipt,FileManagerTests/DetectionTests/testBothExtractorsLoad,FileManagerTests/DetectionTests/testPageVideoIsSavedAsItIs,FileManagerTests/DetectionTests/testSeparatePictureAndSoundAreJoined,FileManagerTests/DetectionTests/testFailuresAndCancelling,FileManagerTests/WindowAppTests/testTheLibraryShowsOnlyWhereItWasOpened,FileManagerTests/WindowAppTests/testLockClosesEveryWindowAndKeepsTyping,FileManagerTests/WindowAppTests/testClosingTheLastPrivateWindowLocks,FileManagerTests/WindowAppTests/testTheFoldersOpenTheOpenLibraryWithoutAPasscode,FileManagerTests/WindowAppTests/testOnePasscodeOpensEveryWindowThatAsks,FileManagerTests/WindowAppTests/testAlbumsAreOneListForAllWindows,FileManagerTests/WindowAppTests/testTabIsInOneWindowAndAllAreSaved,FileManagerTests/WindowAppTests/testTheSameTextTwiceNeverOverwrites,FileManagerTests/WindowAppTests/testClosedWindowKeepsUnsavedText,FileManagerTests/WindowAppTests/testLockKeepsTextTypedInAPublicFile,FileManagerTests/WindowAppTests/testTextOfADocumentThatIsGoneIsKept,FileManagerTests/WindowAppTests/testUnsavedPrivateTextComesBackWithoutItsFile,FileManagerTests/WindowAppTests/testASecondParkedDocumentLosesNothing,FileManagerTests/WindowAppTests/testPrivateNumbersStayOutOfPublicWindows,FileManagerTests/BrowserShieldTests/testPopupsRedirectsReloadsAndFramesNeedATap,FileManagerTests/BrowserShieldTests/testInspectBlockedPopupKeepsFirstAddressThroughRedirectsAndBlankWindow,FileManagerTests/BrowserShieldTests/testSiteSettingsPersistIncognitoStaysInMemoryAndHiddenElementsApply,FileManagerTests/BrowserShieldTests/testPersonalListSurvivesARefusedSelector,FileManagerTests/ArchiveTests/testArchiveMemberSearchMatchesWholePathsAndStopsCancelledWork,FileManagerTests/ArchiveTests/testArchiveParserSecurityBaseline,FileManagerTests/ArchiveTests/testStoredZIPExtractKeepsBothNamesAndRejectsTraversalAndCorruption,FileManagerTests/ArchiveTests/testSevenZipOpens,FileManagerTests/ArchiveTests/testPrivateExtractionRejectsIncompletePublicationAndKeepsTheSourceArchive,FileManagerTests/ArchiveTests/testExpiredExtractionSessionLeavesAnIdentifiableRootAndItsBytes,FileManagerTests/ArchiveTests/testExtractionNeverReclaimsARenamedRootOrOverwritesACompetingFinalName,FileManagerTests/BrowserCaptureTests/testTransportStreamKeepsPicturesAndTimestampsAcrossPESBoundaries,FileManagerTests/BrowserCaptureTests/testStreamsRequestedByAWorkerAreFound,FileManagerTests/BrowserCaptureTests/testFixedMovieWithMissingSegmentStaysResumableAndUnpublished,FileManagerTests/BrowserCaptureTests/testALostSegmentDoesNotLoseTheVideo,FileManagerTests/BrowserCaptureTests/testPageDownloadsGoToTheEngineOnlyWhenItCanResume,FileManagerTests/BrowserCaptureTests/testPastedOpaqueURLsBecomeMP4sAndAFragmentIsRefused,FileManagerTests/BrowserCaptureTests/testPreparedStreamKeepsOptionsOriginAndProfileAcrossQualityPicker,FileManagerTests/UndoReceiptTests/testDelayedUndoRegistrationNeverAdoptsExternalPathReplacement,FileManagerTests/UndoReceiptTests/testUndoWithoutPublicationReceiptNeverDeletesExternallyReplacedFile,FileManagerTests/UndoReceiptTests/testPartialMultiFileUndoPreservesRedoOnlyForCompletedPublications,FileManagerTests/UndoReceiptTests/testPrivateUndoAskedForAgainLeavesOutOnlyWhatIsGone,FileManagerTests/UndoReceiptTests/testCheckingEveryFileIsAJobThatNamesTheDamagedOne,FileManagerTests/UndoReceiptTests/testRedoOfRestoredItemRefusesSameNameReplacementFromFiles,FileManagerTests/UndoReceiptTests/testStrictFolderCandidateWithUnrepresentableLinkDoesNotRetireOriginal,FileManagerTests/BackAndForthTests/testACrowdedCopyGivesWayAndIsAskedForAgain,FileManagerTests/BackAndForthTests/testCopyHoldsThePicturesInTheOppositeOrder,FileManagerTests/BackAndForthTests/testRoomIsGivenBack,FileManagerTests/BackAndForthTests/testPlayerGoesBackAndForth,FileManagerTests/BackAndForthTests/testChoiceSaysWhyItIsOff,FileManagerTests/ClipStudioTests/testOneTimelineSuppliesPreviewAndFullGeometryAtActualRetimedCadence,FileManagerTests/ClipStudioTests/testShortAudioTrackStaysInPlaceInsideLongerTrim,FileManagerTests/ClipStudioTests/testRemovingLastClipCancelsBuildAndClearsStalePreview,FileManagerTests/ClipStudioTests/testClipReadersFollowReferencesPreviewAndExportRatherThanTheLifetimeOfTheEditor,FileManagerTests/ClipStudioTests/testRemovingOrReplacingSoundtrackReleasesOnlyItsOwnLease,FileManagerTests/DownloadReceiptTests/testReceiptFollowsMovedOriginalRatherThanOldPathReplacement,FileManagerTests/DownloadReceiptTests/testADownloadOfAnEarlierVersionOpensByItsPath,FileManagerTests/DownloadReceiptTests/testRemovedRowAndWrongRealmCannotOpenFromStaleMenu,FileManagerTests/DownloadReceiptTests/testPrivateLockRetiresPrivateScratchButNotOtherWindowsPublicShares,FileManagerTests/StageQueueTests/testQueueKeepsLibraryKindAndPlaces,FileManagerTests/StageQueueTests/testWhatIsAnnouncedIsWhatPlaysAndPreviousGoesBackInShuffle,FileManagerTests/StageQueueTests/testSleepTimerEndsQuietlyWithNothingOpen,FileManagerTests/StageQueueTests/testExportAddsAFileAndLeavesTheOriginalAlone,FileManagerTests/ExplorerPresentationScopeTests/testDelayedShareCompletionCannotCloseASecondShareOfTheSameURLOrDeleteItsOriginal,FileManagerTests/ExplorerPresentationScopeTests/testInteractionScopeChangesOnScopeSwitchIndependentOfRootViewRebuild,FileManagerTests/ExplorerPresentationScopeTests/testPreviewPrefixAcceptsZeroAndNegativeLimitsWithoutTrapping,FileManagerTests/OpenDocumentMovesTests/testReplacingPublicDocumentRescuesOldEditorAndKeepsNewOccupantOpen,FileManagerTests/OpenDocumentMovesTests/testMovingPrivateTreeIntoPublicKeepsExportAndRescuesOtherWindowsChildDraft,FileManagerTests/OpenDocumentMovesTests/testDelayedTrashNotificationDoesNotCloseAnAlreadyRestoredPrivateUUID,FileManagerTests/ShieldBoundaryTests/testBackgroundVisitCannotWanderBetweenUnrelatedPublicSuffixTenants,FileManagerTests/ShieldBoundaryTests/testOldBlockedWarningCannotExemptAnotherPanelOrDomainAndFilterSaveNeverSilentlyTruncates,FileManagerTests/ShieldBoundaryTests/testOrphanSweepRemovesOnlyAnExactlyOwnedScratchDirectory,FileManagerTests/BrowserDocumentOwnershipTests/testReportCanCompleteOnlyForTheSameSelectedDocument,FileManagerTests/BrowserDocumentOwnershipTests/testPrivateModelLockOrDifferentModelCannotFinishAnOldReport,FileManagerTests/MediaOutputSessionTests/testRelockRejectsEveryOldExportDestinationButCurrentSessionCanSave,FileManagerTests/MediaOutputSessionTests/testFrameRangeCountingAndUnicodeOutputNames,FileManagerTests/PopupDraftCustodyTests/testDraftUsesRecordedOpenerAndInitialAddressRatherThanLandingPage,FileManagerTests/PopupDraftCustodyTests/testMissingOpenerIsNotInventedAndBlankRequestsDoNotMaskUsableOnes,FileManagerTests/TransferPresentationTests/testTransferLabelsDoNotTrapOnInvalidOrUnrepresentableNumbers,FileManagerTests/TransferPresentationTests/testCorruptProgressNeverOverflowsRemainingAndResetsSpeedAfterResume,FileManagerTests/ExplorerDragExportTests/testDeferredPublicDragDeliversOriginalButRefusesReplacementAtSameName,FileManagerTests/PlayerReturnTests/testSystemPictureRestoresExactShelfItemAndRefusesCoveredOrObsoleteRequests,FileManagerTests/ShieldFilterDraftTests/testCleanEditorFollowsPeerAndAStaleDraftCannotOverwriteWithoutAReviewedVersion,FileManagerTests/ThumbnailGateTests/testQueuedVisibleFIFOAndEventualPrefetch,FileManagerTests/WebpageTests/testWebKitPDFHTMLAndArchiveExports
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="build/audit4-continuation/prior-1"
+          mkdir -p "$out"
+          printf '%s\n' "$SCOPE" > "$out/selected.txt"
+          rc=0
+          bash scripts/test-apple.sh "$TARGET" "$SCOPE" > >(tee "$out/console.log") 2>&1 || rc=$?
+          printf '%s\n' "$rc" > "$out/exit.txt"
+          if [ -f build/xcodebuild.log ]; then cp build/xcodebuild.log "$out/xcodebuild.log"; fi
+          if [ -f build/web-fixture.log ]; then cp build/web-fixture.log "$out/fixture.log"; fi
+          if [ -d build/SimulatorTests.xcresult ]; then
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results summary --path build/SimulatorTests.xcresult > "$out/summary.json"
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results tests --path build/SimulatorTests.xcresult > "$out/tests.json" || true
+          fi
+          python3 - "$out/summary.json" "$EXPECTED" "$rc" <<'PY'
+          import json,os,pathlib,sys
+          p=pathlib.Path(sys.argv[1]); expected=int(sys.argv[2]); rc=int(sys.argv[3])
+          if not p.is_file(): raise SystemExit("No actual test result summary")
+          d=json.loads(p.read_text()); counts=[int(d.get(k,0)) for k in ["passedTests","failedTests","skippedTests"]]
+          print("Observed pass/fail/skip",counts,"expected",expected)
+          if sum(counts)>=expected and sum(counts[:2])>=expected:
+              with open(os.environ["GITHUB_OUTPUT"],"a") as f: f.write("executed=true\n")
+          if sum(counts)<expected or counts[1] or counts[2] or rc: raise SystemExit("Not all selected methods passed")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.prior_1.outcome != 'skipped' }}
+        timeout-minutes: 4
+        with:
+          name: audit4-updated-prior-1
+          path: build/audit4-continuation/prior-1
+          if-no-files-found: warn
+      - name: prior-2 (178 selected tests)
+        id: prior_2
+        if: ${{ !cancelled() && steps.focus.outputs.executed == 'true' }}
+        timeout-minutes: 45
+        env:
+          FM_NATIVE_DOWNLOAD_LIVE: '0'
+          FM_TOUR_MINUTES: '43'
+          TARGET: 'FileManagerTests'
+          EXPECTED: '178'
+          SCOPE: >-
+            FileManagerTests/BrowserPlatformTests/testDialogsAreQueuedAnsweredOnceAndBlockable,FileManagerTests/BrowserPlatformTests/testBasicAuthenticationAsksThenRemembersInMemory,FileManagerTests/BrowserPlatformTests/testScriptRedirectsToAppsAndBadAddressesShowNothing,FileManagerTests/BrowserPlatformTests/testReaderPullToRefreshImageProbeAndFullscreen,FileManagerTests/BrowserPlatformTests/testReaderTextIsBoundedOnceAndLateSpeechCannotStopANewerArticle,FileManagerTests/BrowserPlatformTests/testUrgentBookmarkSavePreemptsHistoryAndColdNoOpDoesNotWrite,FileManagerTests/BrowserPlatformTests/testFailedBookmarkWriteRetriesWithoutAnotherInteraction,FileManagerTests/BrowserPlatformTests/testTabsAreSavedWhenTheActionEnds,FileManagerTests/BrowserPlatformTests/testFiveHundredTabsAreASmallFile,FileManagerTests/BrowserPlatformTests/testThreeFilesWrittenOnlyWhenTheirPartChanges,FileManagerTests/BrowserPlatformTests/testWebsiteSettingsPrecedenceAndIncognitoMemory,FileManagerTests/BrowserPlatformTests/testScrollingChoicesPerWebsiteAreRemembered,FileManagerTests/BrowserPlatformTests/testGroupingByWebsiteAndClosingDuplicates,FileManagerTests/BrowserPlatformTests/testGroupsSplitPanesAndResidency,FileManagerTests/BrowserPlatformTests/testBackClosesTabsOpenedFromLinksAndForwardBringsThemBack,FileManagerTests/BrowserPlatformTests/testClosedTabsReturnInTheirPlacesWithTheirHistory,FileManagerTests/BrowserPlatformTests/testClearBrowsingDataKeepsBookmarks,FileManagerTests/BrowserPlatformTests/testFirstSiteScriptSeesDarkAndForegroundKeepsDocumentAtFullHeight,FileManagerTests/BrowserPlatformTests/testBookmarkDropTargetsAndNestedMovesAreAtomic,FileManagerTests/MediaExportTests/testReplayKeepsSpeedAndPictureAdjustments,FileManagerTests/MediaExportTests/testVLCEncryptedPullStreamPlaybackAndSeek,FileManagerTests/MediaExportTests/testPrivateAppleAssetsKeepOpaquePerOpenIdentityAcrossInterleavedFrameReads,FileManagerTests/MediaExportTests/testEncryptedNativePlaybackAndEditedExports,FileManagerTests/MediaExportTests/testExplicitFrameRateControlsEncodedTimestamps,FileManagerTests/MediaExportTests/testAlternativeAudioProgramsAreNotMixedUnlessRequested,FileManagerTests/MediaExportTests/testGIFMergesConstantVideoAndPreservesEntireHold,FileManagerTests/WindowDraftTests/testUnreadableRecoverySurvivesActivationAndCanBeRetried,FileManagerTests/WindowDraftTests/testFailedPublicationRetainsBothVariantsThroughForegroundAndRelaunch,FileManagerTests/WindowDraftTests/testDecryptedButUnknownWorkspaceIsNotAcknowledged,FileManagerTests/WindowDraftTests/testOpeningAnotherDocumentDoesNotEraseTheCurrentDraftBeforeItIsReplaced,FileManagerTests/WindowDraftTests/testClosingWhileReturningFromBrowserKeepsTheExactPublicDraft,FileManagerTests/WindowDraftTests/testLockWhileReturningFromBrowserSealsAndRestoresTheExactPrivateDraft,FileManagerTests/WindowDraftTests/testClosedWindowCannotQueueAConflictOrStartAnotherListingRead,FileManagerTests/WindowDraftTests/testReturningToPublicEditorDoesNotShowReplacementAtItsOldPath,FileManagerTests/WindowDraftTests/testNewWindowDoesNotOpenAReplacementAtTheSelectedPublicPath,FileManagerTests/WindowDraftTests/testNewWindowDoesNotRebaseASelectedPrivateFileOntoNewContent,FileManagerTests/WindowDraftTests/testFailedPrivateSealCannotSuppressAnIndependentPublicDraft,FileManagerTests/WindowDraftTests/testClosedSceneCallbacksCannotCreatePhantomWindowPresence,FileManagerTests/WindowDraftTests/testPublicBrowserReturnsToItsCoveredTrashAfterUnlockAndLock,FileManagerTests/WindowDraftTests/testTwoWindowsCannotRenameOrUndoFromAStalePrivateRow,FileManagerTests/WindowDraftTests/testPrivateBatchRenameSwapAndUndoAreExactTransactions,FileManagerTests/WindowDraftTests/testPausedTransfersRemainOperableFromTheSurvivingPrivateWindow,FileManagerTests/WindowDraftTests/testPausedCrossingCancelWinsSameTurnResumeAndSurvivesClosingItsWindow,FileManagerTests/WindowDraftTests/testFailedCrossingDiscardReleasesItsClaimWithoutDroppingTheJournalRow,FileManagerTests/WindowDraftTests/testProcessMonitorTracksEachVisibleWindowOnlyOnce,FileManagerTests/WindowDraftTests/testAnotherWindowFollowsRenamedParentAndSavesItsDraftBeforeUndoTrash,FileManagerTests/WindowDraftTests/testTrashingPrivateAncestorInAnotherWindowRescuesDeeplyNestedEditor,FileManagerTests/WindowDraftTests/testEachWindowOwnsItsDocumentPicker,FileManagerTests/WindowDraftTests/testPrivateDownloadPageNeverFallsBackToPublicWindowOrUnseatedBrowser,FileManagerTests/ExplorerTests/testLargeMediaQueuePreservesFolderAndAlbumOrderAndCancellation,FileManagerTests/ExplorerTests/testSystemClipboardIsReadOnlyByIntentionalPasteIntoAnAvailableExplorer,FileManagerTests/ExplorerTests/testReplacingPublicItemAtSamePathDropsOldSelection,FileManagerTests/ExplorerTests/testSharedDocumentRootsAndPublicMirror,FileManagerTests/ExplorerTests/testKindSectionsFollowTheChosenOrderAndFold,FileManagerTests/ExplorerTests/testLibraryRootPlacesReplaceTheSidebar,FileManagerTests/ExplorerTests/testSearchTokensFilterTheListing,FileManagerTests/ExplorerTests/testBackAndForwardRetraceFolders,FileManagerTests/ExplorerTests/testSwipeBackGoesToTheEnclosingFolderAndStopsAtTheTop,FileManagerTests/ExplorerTests/testParentPreviewUsesRealPrivateEntriesAfterColdNavigationAndNeverCrossesLock,FileManagerTests/ExplorerTests/testPreviousDirectoryCannotPublishOrReceiveTapsAfterNavigation,FileManagerTests/ExplorerTests/testOpenFromFilesLeavesContainingFolderBehindMediaAndIgnoresSupersededIntent,FileManagerTests/ExplorerTests/testParentPreviewIsBoundedAndDoesNotRecurseOrWriteToPublicFolder,FileManagerTests/ExplorerTests/testHiddenSettingInvalidatesInFlightParentPreviewAndVisibleSnapshots,FileManagerTests/ExplorerTests/testWindowResizeDropsTransientPinchAndLeavesStoredTileSizeAlone,FileManagerTests/ExplorerTests/testHeldTapsPickFoldersInOrderAndOpenThePasscode,FileManagerTests/ExplorerTests/testTypedDropRouteCannotMistakeOneLibraryForTheOther,FileManagerTests/ExplorerTests/testOpeningVaultAlbumFolderFromPublicMirrorBuildsPrivateBreadcrumbs,FileManagerTests/ExplorerTests/testDelayedImportChecksOriginBeforeOpeningJobAndCleansOnlyOwnedCopies,FileManagerTests/ExplorerTests/testLockCancelsConflictWaitingBetweenTwoAlerts,FileManagerTests/ExplorerTests/testDroppedItemsMoveAndImportsRemoveTheirCopies,FileManagerTests/ExplorerTests/testSharedThumbnailJobsRunOnceAndStopWhenUnwanted,FileManagerTests/DownloadIntegrityTests/testInputLinksKeepIndependentCredentialsAndTrackSubtitlesAndDelimiters,FileManagerTests/DownloadIntegrityTests/testExportingACompletedPrivateDownloadAsksBeforeCreatingAnyReadableCopy,FileManagerTests/DownloadIntegrityTests/testPageRefreshCannotReplaceAnotherPartiallySavedPayloadFormat,FileManagerTests/DownloadIntegrityTests/testRelinkAndRelaunchDoNotGiveAMirrorTheOriginalSitesCredentials,FileManagerTests/DownloadIntegrityTests/testDecodedSparseTailsCannotOverflowOrDoubleCountRows,FileManagerTests/DownloadIntegrityTests/testHTMLAndManifestCannotReclassifyAPartialBlockOnlyJob,FileManagerTests/DownloadIntegrityTests/testRelinkingCompleteButUnpublishedBytesStillChecksTheNewResource,FileManagerTests/DownloadIntegrityTests/testWholeResponseChecksLatePartialPrefixBeforePublishingAnyHoles,FileManagerTests/DownloadIntegrityTests/testStreamRelinkComparesTheVideoWithoutWriting,FileManagerTests/DownloadIntegrityTests/testDASHIndexDoesNotConsumeFollowingBoxesAsReferences,FileManagerTests/DownloadIntegrityTests/testDASHMetadataRejectsWrongRangeAndReadsExactOffsetWhenIgnored,FileManagerTests/DownloadIntegrityTests/testLongTrackIsReadInPartsAndAWholeOneNeverMixesTwoFiles,FileManagerTests/DownloadIntegrityTests/testLegacyUnversionedSlicesCannotPublishAMixedSameLengthTrack,FileManagerTests/DownloadIntegrityTests/testSyntheticConditionalRangeRejectsReplacementEvenWhenItIsTheSameLength,FileManagerTests/DownloadIntegrityTests/testMalformedStreamIndexesAndOffsetsFailBeforeAnySpoolMutation,FileManagerTests/DownloadIntegrityTests/testPackedAudioLargeArtworkCannotSupplyATimestampAndARealPrivateFrameCan,FileManagerTests/DownloadIntegrityTests/testCaptureJournalRejectsDanglingGroupsHeadersAndSpoolExtentsBeforeRendering,FileManagerTests/DownloadIntegrityTests/testPageReportsOverCapacityWithoutDiscardingOrCompletingItsPreviousSpool,FileManagerTests/DownloadIntegrityTests/testFailedAndDuplicateCaptureWritesNeverAdvanceTheSpoolIndex,FileManagerTests/ShellTests/testBarsLeaveRoomOnlyWhereTheyReachACorner,FileManagerTests/ShellTests/testTheEndOfABarStandsLeftOfTheLockAtEveryWidth,FileManagerTests/ShellTests/testPanelsWithUnsavedWorkAskBeforeACornerLeavesThem,FileManagerTests/ShellTests/testSettingsSearchNeverHintsAtThePrivateLibrary,FileManagerTests/ShellTests/testStorageSummaryKeepsTheLargestFiles,FileManagerTests/ShellTests/testAppearanceIsKeptAndObserved,FileManagerTests/ShellTests/testAccentsStayReadable,FileManagerTests/ShellTests/testDownloadSettingsOnlyAnimatesAnActualTransfer,FileManagerTests/ShellTests/testSixthDigitSubmitsUnlessALongerPasscodeIsKnown,FileManagerTests/ShellTests/testNewestToastWinsAndUndoRunsOnce,FileManagerTests/ShellTests/testGestureArithmeticStaysWithinItsLimits,FileManagerTests/ShellTests/testBrowserCornerKeepsTheOpenDocumentAndItsDraft,FileManagerTests/ShellTests/testLockSealsADocumentWaitingBehindTheBrowser,FileManagerTests/ShellTests/testLockTimeoutUsesTimeThatRunsDuringSleep,FileManagerTests/AlbumTests/testAlbumsOfferWhatFoldersOffer,FileManagerTests/AlbumTests/testUndoBringsBackWhatOneChangeDid,FileManagerTests/AlbumTests/testKeyboardUndoAndRedoOfAlbumChanges,FileManagerTests/AlbumTests/testImportsAndDuplicatesJoinTheOpenAlbumAndLeaveItWithOneUndo,FileManagerTests/AlbumTests/testAlbumsAreCopiedMovedAndPastedLikeFolders,FileManagerTests/AlbumTests/testNestedAlbumsAreArrangedByHandLikeFolders,FileManagerTests/AlbumTests/testTheListOfAllAlbumsIsArrangedByHand,FileManagerTests/AlbumTests/testAStandardFolderCanBeCopiedIntoAnAlbumAndAFolder,FileManagerTests/AlbumTests/testSmartAlbumsKeepTheOrderOfTheirRules,FileManagerTests/AlbumTests/testCompactAlbumSwipesNeverOfferToDeleteTheUnderlyingFile,FileManagerTests/AlbumTests/testAMovedOriginalOpensAndIsShown,FileManagerTests/AlbumTests/testThePickerListsFiltersAndGoesIntoResults,FileManagerTests/BrowserStateTests/testNativeStartPageDrawDoesNotStartWebKitOrShield,FileManagerTests/BrowserStateTests/testSavedWebsiteDataCountsRealEscapingAndFreesAPurgedProfilesBudget,FileManagerTests/BrowserStateTests/testSnapshotBudgetAcrossWindowsCountsSharpPixelsAndKeepsLookupsPrivate,FileManagerTests/BrowserStateTests/testProcessPageBudgetProtectsVisibleTabsAcrossUnrelatedBrowserFamilies,FileManagerTests/BrowserStateTests/testRestoredPinsAreFirstAndNeverRemainInAGroup,FileManagerTests/BrowserStateTests/testCommittedPageDismissesOldPromptsAndAStaleButtonCannotChangeNewPage,FileManagerTests/BrowserStateTests/testOpeningBookmarksDoesNotStopAtTwentyOrCountFoldersAsLinks,FileManagerTests/BrowserStateTests/testForcedCloseDuringPublishDoesNotDeleteSavedPage,FileManagerTests/BrowserStateTests/testGracefulCloseCommitsPublishedPageAndItsCatalogTogether,FileManagerTests/BrowserReadingCustodyTests/testFailedDeleteCatalogNeverUnlinksTheOnlyOfflinePacketAndRetryIsOrdered,FileManagerTests/BrowserReadingCustodyTests/testReopeningWithUnremovableDiscardStillShowsRemainingPagesAndCanRetry,FileManagerTests/BrowserReadingCustodyTests/testNoOpDeleteDoesNotExpireRealUndo,FileManagerTests/BrowserReadingCustodyTests/testDelayedOfflineOpenDoesNotReadTextOrShowArticleInAnotherProfile,FileManagerTests/BrowserReadingCustodyTests/testReplacingAnOfflinePacketDuringReadDoesNotMixEditions,FileManagerTests/BrowserReadingCustodyTests/testOnlyTheMostRecentExplicitOpenWins,FileManagerTests/BrowserReadingCustodyTests/testSavedReaderAllowsItsLocalPresentationNotAutomaticWebNavigation,FileManagerTests/BrowserPanelOwnershipTests/testPanelsBelongToTheCorrectDocumentButLibraryCanRemainAcrossReloads,FileManagerTests/BrowserPanelOwnershipTests/testPiecesOfAStreamAreNoVideosOfTheirOwn,FileManagerTests/BrowserPanelOwnershipTests/testSwipeCompletionCannotSelectAnUnrelatedPaneOrReorderedTab,FileManagerTests/BrowserPanelOwnershipTests/testIncognitoViewOfSavedRulesCannotMutateThePersistentProfile,FileManagerTests/BrowserPanelOwnershipTests/testTabStripDividerNeighboursMatchTheReorderedRow,FileManagerTests/BrowserPanelOwnershipTests/testTabDriftStopsAtBoundsAndReleasesWhenTheStripDisappears,FileManagerTests/FileViewTests/testAnArchiveThatHoldsNothingReadableSaysSo,FileManagerTests/FileViewTests/testWhatIsSavedOfADamagedArchiveSaysSoInItsName,FileManagerTests/FileViewTests/testSearchFiltersTheOrderAndClearingItBringsAllBack,FileManagerTests/FileViewTests/testShiftChoosesEverythingFromTheLastRow,FileManagerTests/FileViewTests/testAFolderHearsOfAnotherPictureOfAFileInIt,FileManagerTests/FileViewTests/testTextKnowsWhetherItIsSaved,FileManagerTests/DuplicateScanTests/testRealScannerSeparatesExactFilesResizedPhotosAndTrimmedVideos,FileManagerTests/DuplicateScanTests/testAutomaticSelectionKeepsNotesReferencedCoversAlbumsAndPictureQueues,FileManagerTests/DuplicateScanTests/testOpenFileAndRememberedPlaybackAreKeptAndPublicScanCannotCrossIntoPrivate,FileManagerTests/DuplicateScanTests/testDamagedResumeBookIsKeptAsideAndNewPositionsAreSaved,FileManagerTests/DuplicateScanTests/testRemovingExactDuplicatesPreservesOnlyVerifiedSuccessfulReceiptsWithoutRescanning,FileManagerTests/ImageMetadataTests/testEveryFrameIsChargedAndRejectedFramesDoNotConsumeTheBudget,FileManagerTests/ImageMetadataTests/testBothMetadataRemovalPathsPreserveAnimatedGIFAndAPNGFramesTimingAndLoopCount,FileManagerTests/ImageMetadataTests/testTIFFArtistAloneIsPrivate,FileManagerTests/ImageMetadataTests/testReencodingRemovesPersonalMetadataAndCancellationProducesNoResult,FileManagerTests/ThumbnailWorkTests/testPicturesAreWrittenTogetherOnceItIsQuiet,FileManagerTests/ThumbnailWorkTests/testCancelledAndExcessPicturesAreNotWritten,FileManagerTests/ThumbnailWorkTests/testAPhotoIsFramedAndUnchangedPicturesStayAsTheyWere,FileManagerTests/ThumbnailWorkTests/testAVideoOpensRunningFollowsTheFingerAndRestsOnTheChosenFrame,FileManagerTests/FullVideoPublicationTests/testReplacingPublicMovieReturnsTheFinalNameAndKeepsOriginalInTrash,FileManagerTests/FullVideoPublicationTests/testExternalReplacementOrRewriteDuringRenderNeverTrashesTheNewOccupant,FileManagerTests/FullVideoPublicationTests/testPrivateReplacementKeepsBothCopiesAndDoesNotPublishIntoANewSession,FileManagerTests/OperationBoundaryTests/testPrivateRowsVanishBeforeNativeWorkerHasReturnedWithoutOpeningRestoreBarrier,FileManagerTests/OperationBoundaryTests/testTerminalProgressDrainsFinalTickAndRejectsLateWorker,FileManagerTests/OperationBoundaryTests/testCancellingAtHeavyHandoffDoesNotRunBodyOrLoseNextTurn,FileManagerTests/ThumbnailContextTests/testCoverCacheDoesNotShareLookupsOrMissesAcrossLibraryRoots,FileManagerTests/ThumbnailContextTests/testHiddenLastCoverCancelsActiveWalkAndDoesNotPoisonTheNextRequest,FileManagerTests/ThumbnailContextTests/testConcurrentCoversShareOneWalkAndErrorsAreNotCached,FileManagerTests/DestinationOutlineTests/testWideOutlineHonorsExactLimitAndPreservesBothRoots,FileManagerTests/DestinationOutlineTests/testDeepOutlineAvoidsRecursionPropagatesBlocksAndStopsCycles,FileManagerTests/MetadataReaderTests/testMetadataNumbersNeverTrapAndGPSRetainsBelowSeaLevel,FileManagerTests/MetadataReaderTests/testTextCountsUnicodeWindowsAndEmptyFilesWithoutExtraTraversal,FileManagerTests/PrivateTrashCustodyTests/testStalePrivateSelectionNeverTrashesRenamedOrEditedFileButUnchangedPeerSucceeds,FileManagerTests/PrivateTrashCustodyTests/testRestoreOnlyAppliesToTheDeletionThatWasShown,FileManagerTests/ViewerPresentationTests/testFolderCoverFromMediaPersistsOnlyReferenceAndIndependentCrop,FileManagerTests/ViewerPresentationTests/testMarqueeOneRenderSeamAndIdleStates,FileManagerTests/FrameCancellationTests/testCancelledStillAndFilmstripNeverPublishToAClosedEditor,FileManagerTests/PrivatePhotosTransferTests/testPhotosCallbackOwnsSmallBytesAndOnlyStagesLargeMovieUntilVaultConsumesIt,FileManagerTests/ShieldUpdateCustodyTests/testBundledResetDuringUpdateKeepsBothEarlierAndInFlightListsReset,FileManagerTests/ThumbnailQuickLookTests/testRequestsUsePhysicalPixelBucketRatherThanTheConnectedDisplayScale
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="build/audit4-continuation/prior-2"
+          mkdir -p "$out"
+          printf '%s\n' "$SCOPE" > "$out/selected.txt"
+          rc=0
+          bash scripts/test-apple.sh "$TARGET" "$SCOPE" > >(tee "$out/console.log") 2>&1 || rc=$?
+          printf '%s\n' "$rc" > "$out/exit.txt"
+          if [ -f build/xcodebuild.log ]; then cp build/xcodebuild.log "$out/xcodebuild.log"; fi
+          if [ -f build/web-fixture.log ]; then cp build/web-fixture.log "$out/fixture.log"; fi
+          if [ -d build/SimulatorTests.xcresult ]; then
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results summary --path build/SimulatorTests.xcresult > "$out/summary.json"
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results tests --path build/SimulatorTests.xcresult > "$out/tests.json" || true
+          fi
+          python3 - "$out/summary.json" "$EXPECTED" "$rc" <<'PY'
+          import json,os,pathlib,sys
+          p=pathlib.Path(sys.argv[1]); expected=int(sys.argv[2]); rc=int(sys.argv[3])
+          if not p.is_file(): raise SystemExit("No actual test result summary")
+          d=json.loads(p.read_text()); counts=[int(d.get(k,0)) for k in ["passedTests","failedTests","skippedTests"]]
+          print("Observed pass/fail/skip",counts,"expected",expected)
+          if sum(counts)>=expected and sum(counts[:2])>=expected:
+              with open(os.environ["GITHUB_OUTPUT"],"a") as f: f.write("executed=true\n")
+          if sum(counts)<expected or counts[1] or counts[2] or rc: raise SystemExit("Not all selected methods passed")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.prior_2.outcome != 'skipped' }}
+        timeout-minutes: 4
+        with:
+          name: audit4-updated-prior-2
+          path: build/audit4-continuation/prior-2
+          if-no-files-found: warn
+      - name: prior-3 (10 selected tests)
+        id: prior_3
+        if: ${{ !cancelled() && steps.focus.outputs.executed == 'true' }}
+        timeout-minutes: 20
+        env:
+          FM_NATIVE_DOWNLOAD_LIVE: '0'
+          FM_TOUR_MINUTES: '18'
+          TARGET: 'FileManagerUITests'
+          EXPECTED: '10'
+          SCOPE: >-
+            FileManagerUITests/BrowserDownloadUITests/testDownloadDiscoveredStreamFromBrowserPanel,FileManagerUITests/BrowserChromeUITests/testBookmarkLiftMovesPageAndFolderAndDropToParent,FileManagerUITests/BrowserChromeUITests/testTabStripScrollsBackToTheFirstTab,FileManagerUITests/LookTour/testBackup,FileManagerUITests/LookTour/testMotion,FileManagerUITests/LookTour/testStates,FileManagerUITests/LookTour/testWork,FileManagerUITests/ShellUITests/testPlacesAndBrowserButtonReplaceTheSidebar,FileManagerUITests/ViewerActionsUITests/testFloatingPictureSharesWithoutExpanding,FileManagerUITests/WorkspaceUITests/testPicturesDockMinimizeAndExpand
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="build/audit4-continuation/prior-3"
+          mkdir -p "$out"
+          printf '%s\n' "$SCOPE" > "$out/selected.txt"
+          rc=0
+          bash scripts/test-apple.sh "$TARGET" "$SCOPE" > >(tee "$out/console.log") 2>&1 || rc=$?
+          printf '%s\n' "$rc" > "$out/exit.txt"
+          if [ -f build/xcodebuild.log ]; then cp build/xcodebuild.log "$out/xcodebuild.log"; fi
+          if [ -f build/web-fixture.log ]; then cp build/web-fixture.log "$out/fixture.log"; fi
+          if [ -d build/SimulatorTests.xcresult ]; then
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results summary --path build/SimulatorTests.xcresult > "$out/summary.json"
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results tests --path build/SimulatorTests.xcresult > "$out/tests.json" || true
+          fi
+          python3 - "$out/summary.json" "$EXPECTED" "$rc" <<'PY'
+          import json,os,pathlib,sys
+          p=pathlib.Path(sys.argv[1]); expected=int(sys.argv[2]); rc=int(sys.argv[3])
+          if not p.is_file(): raise SystemExit("No actual test result summary")
+          d=json.loads(p.read_text()); counts=[int(d.get(k,0)) for k in ["passedTests","failedTests","skippedTests"]]
+          print("Observed pass/fail/skip",counts,"expected",expected)
+          if sum(counts)>=expected and sum(counts[:2])>=expected:
+              with open(os.environ["GITHUB_OUTPUT"],"a") as f: f.write("executed=true\n")
+          if sum(counts)<expected or counts[1] or counts[2] or rc: raise SystemExit("Not all selected methods passed")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.prior_3.outcome != 'skipped' }}
+        timeout-minutes: 4
+        with:
+          name: audit4-updated-prior-3
+          path: build/audit4-continuation/prior-3
+          if-no-files-found: warn
+      - name: prior-4 (10 selected tests)
+        id: prior_4
+        if: ${{ !cancelled() && steps.focus.outputs.executed == 'true' }}
+        timeout-minutes: 20
+        env:
+          FM_NATIVE_DOWNLOAD_LIVE: '0'
+          FM_TOUR_MINUTES: '18'
+          TARGET: 'FileManagerUITests'
+          EXPECTED: '10'
+          SCOPE: >-
+            FileManagerUITests/BrowserDownloadUITests/testTouchToolbarTabCommandsSettingsAndIncognito,FileManagerUITests/BrowserChromeUITests/testFilesAutocompleteReorderSplitAndClose,FileManagerUITests/BrowserChromeUITests/testTheOpenTabStaysAtTheEndsOfTheStrip,FileManagerUITests/LookTour/testEarly,FileManagerUITests/LookTour/testPhotoPanels,FileManagerUITests/LookTour/testTabRow,FileManagerUITests/ScreenTour/testAlbums,FileManagerUITests/ShieldUITests/testLinkPopupOpensAndElementPickerHides,FileManagerUITests/ViewerActionsUITests/testFullscreenShareAndDescription,FileManagerUITests/WorkspaceUITests/testPlayerMenuAddsToPlaylistAndPlaylistPlays
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="build/audit4-continuation/prior-4"
+          mkdir -p "$out"
+          printf '%s\n' "$SCOPE" > "$out/selected.txt"
+          rc=0
+          bash scripts/test-apple.sh "$TARGET" "$SCOPE" > >(tee "$out/console.log") 2>&1 || rc=$?
+          printf '%s\n' "$rc" > "$out/exit.txt"
+          if [ -f build/xcodebuild.log ]; then cp build/xcodebuild.log "$out/xcodebuild.log"; fi
+          if [ -f build/web-fixture.log ]; then cp build/web-fixture.log "$out/fixture.log"; fi
+          if [ -d build/SimulatorTests.xcresult ]; then
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results summary --path build/SimulatorTests.xcresult > "$out/summary.json"
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results tests --path build/SimulatorTests.xcresult > "$out/tests.json" || true
+          fi
+          python3 - "$out/summary.json" "$EXPECTED" "$rc" <<'PY'
+          import json,os,pathlib,sys
+          p=pathlib.Path(sys.argv[1]); expected=int(sys.argv[2]); rc=int(sys.argv[3])
+          if not p.is_file(): raise SystemExit("No actual test result summary")
+          d=json.loads(p.read_text()); counts=[int(d.get(k,0)) for k in ["passedTests","failedTests","skippedTests"]]
+          print("Observed pass/fail/skip",counts,"expected",expected)
+          if sum(counts)>=expected and sum(counts[:2])>=expected:
+              with open(os.environ["GITHUB_OUTPUT"],"a") as f: f.write("executed=true\n")
+          if sum(counts)<expected or counts[1] or counts[2] or rc: raise SystemExit("Not all selected methods passed")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.prior_4.outcome != 'skipped' }}
+        timeout-minutes: 4
+        with:
+          name: audit4-updated-prior-4
+          path: build/audit4-continuation/prior-4
+          if-no-files-found: warn
+      - name: prior-5 (10 selected tests)
+        id: prior_5
+        if: ${{ !cancelled() && steps.focus.outputs.executed == 'true' }}
+        timeout-minutes: 20
+        env:
+          FM_NATIVE_DOWNLOAD_LIVE: '0'
+          FM_TOUR_MINUTES: '18'
+          TARGET: 'FileManagerUITests'
+          EXPECTED: '10'
+          SCOPE: >-
+            FileManagerUITests/LookTour/testDownloadLanded,FileManagerUITests/BrowserChromeUITests/testHoldingATabShowsItsActionsAndMovingItPutsThemAway,FileManagerUITests/BrowserControlUITests/testDisableShieldForThisWebsiteInTwoTaps,FileManagerUITests/LookTour/testEscape,FileManagerUITests/LookTour/testPins,FileManagerUITests/LookTour/testTabs,FileManagerUITests/ScreenTour/testBrowser,FileManagerUITests/ShieldUITests/testPopunderOverlayAndFloodGuards,FileManagerUITests/ViewerActionsUITests/testLongPressPictureCanSetAnotherFolderCover,FileManagerUITests/WorkspaceUITests/testPrivateAlbumsToolbarActionsAndSceneLockHaveSeparateHitTargets
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="build/audit4-continuation/prior-5"
+          mkdir -p "$out"
+          printf '%s\n' "$SCOPE" > "$out/selected.txt"
+          rc=0
+          bash scripts/test-apple.sh "$TARGET" "$SCOPE" > >(tee "$out/console.log") 2>&1 || rc=$?
+          printf '%s\n' "$rc" > "$out/exit.txt"
+          if [ -f build/xcodebuild.log ]; then cp build/xcodebuild.log "$out/xcodebuild.log"; fi
+          if [ -f build/web-fixture.log ]; then cp build/web-fixture.log "$out/fixture.log"; fi
+          if [ -d build/SimulatorTests.xcresult ]; then
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results summary --path build/SimulatorTests.xcresult > "$out/summary.json"
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results tests --path build/SimulatorTests.xcresult > "$out/tests.json" || true
+          fi
+          python3 - "$out/summary.json" "$EXPECTED" "$rc" <<'PY'
+          import json,os,pathlib,sys
+          p=pathlib.Path(sys.argv[1]); expected=int(sys.argv[2]); rc=int(sys.argv[3])
+          if not p.is_file(): raise SystemExit("No actual test result summary")
+          d=json.loads(p.read_text()); counts=[int(d.get(k,0)) for k in ["passedTests","failedTests","skippedTests"]]
+          print("Observed pass/fail/skip",counts,"expected",expected)
+          if sum(counts)>=expected and sum(counts[:2])>=expected:
+              with open(os.environ["GITHUB_OUTPUT"],"a") as f: f.write("executed=true\n")
+          if sum(counts)<expected or counts[1] or counts[2] or rc: raise SystemExit("Not all selected methods passed")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.prior_5.outcome != 'skipped' }}
+        timeout-minutes: 4
+        with:
+          name: audit4-updated-prior-5
+          path: build/audit4-continuation/prior-5
+          if-no-files-found: warn
+      - name: prior-6 (10 selected tests)
+        id: prior_6
+        if: ${{ !cancelled() && steps.focus.outputs.executed == 'true' }}
+        timeout-minutes: 20
+        env:
+          FM_NATIVE_DOWNLOAD_LIVE: '0'
+          FM_TOUR_MINUTES: '18'
+          TARGET: 'FileManagerUITests'
+          EXPECTED: '10'
+          SCOPE: >-
+            FileManagerUITests/LookTour/testDownloads,FileManagerUITests/BrowserChromeUITests/testOverlayButtonOffersTheNextPageNearTheEnd,FileManagerUITests/CornerPlacementUITests/testBrowserCornerKeepsTheFilesHitPointAcrossFoldersAlbumsAndSettings,FileManagerUITests/LookTour/testFilePanels,FileManagerUITests/LookTour/testPlayers,FileManagerUITests/LookTour/testTilesAndDrags,FileManagerUITests/ScreenTour/testExplorer,FileManagerUITests/ThumbnailEditorUITests/testOneFingerMovesTwoFitAndClosingAsks,FileManagerUITests/WorkspaceUITests/testAlbumFolderAddGridRenameReorderAndRemove,FileManagerUITests/WorkspaceUITests/testPrivateSearchUsesLeftToolbarAndLockRemainsIndependentAcrossSettingsAndBrowser
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="build/audit4-continuation/prior-6"
+          mkdir -p "$out"
+          printf '%s\n' "$SCOPE" > "$out/selected.txt"
+          rc=0
+          bash scripts/test-apple.sh "$TARGET" "$SCOPE" > >(tee "$out/console.log") 2>&1 || rc=$?
+          printf '%s\n' "$rc" > "$out/exit.txt"
+          if [ -f build/xcodebuild.log ]; then cp build/xcodebuild.log "$out/xcodebuild.log"; fi
+          if [ -f build/web-fixture.log ]; then cp build/web-fixture.log "$out/fixture.log"; fi
+          if [ -d build/SimulatorTests.xcresult ]; then
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results summary --path build/SimulatorTests.xcresult > "$out/summary.json"
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results tests --path build/SimulatorTests.xcresult > "$out/tests.json" || true
+          fi
+          python3 - "$out/summary.json" "$EXPECTED" "$rc" <<'PY'
+          import json,os,pathlib,sys
+          p=pathlib.Path(sys.argv[1]); expected=int(sys.argv[2]); rc=int(sys.argv[3])
+          if not p.is_file(): raise SystemExit("No actual test result summary")
+          d=json.loads(p.read_text()); counts=[int(d.get(k,0)) for k in ["passedTests","failedTests","skippedTests"]]
+          print("Observed pass/fail/skip",counts,"expected",expected)
+          if sum(counts)>=expected and sum(counts[:2])>=expected:
+              with open(os.environ["GITHUB_OUTPUT"],"a") as f: f.write("executed=true\n")
+          if sum(counts)<expected or counts[1] or counts[2] or rc: raise SystemExit("Not all selected methods passed")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.prior_6.outcome != 'skipped' }}
+        timeout-minutes: 4
+        with:
+          name: audit4-updated-prior-6
+          path: build/audit4-continuation/prior-6
+          if-no-files-found: warn
+      - name: prior-7 (10 selected tests)
+        id: prior_7
+        if: ${{ !cancelled() && steps.focus.outputs.executed == 'true' }}
+        timeout-minutes: 20
+        env:
+          FM_NATIVE_DOWNLOAD_LIVE: '0'
+          FM_TOUR_MINUTES: '18'
+          TARGET: 'FileManagerUITests'
+          EXPECTED: '10'
+          SCOPE: >-
+            FileManagerUITests/BrowserChromeUITests/testAutomaticPaginationLoadsTheNextPageAfterSwiping,FileManagerUITests/BrowserChromeUITests/testBackAndForwardFromTheWebPageEdges,FileManagerUITests/BrowserChromeUITests/testOverviewAddressSwipeCollapsingBarsAndReader,FileManagerUITests/ExplorerSearchUITests/testEmptySearchSelectionAboveKeyboardCanExpandAndClear,FileManagerUITests/LookTour/testFolderPictureAndPalette,FileManagerUITests/LookTour/testReported,FileManagerUITests/LookTour/testTitles,FileManagerUITests/ScreenTour/testPlayers,FileManagerUITests/ThumbnailEditorUITests/testSavedAlbumThumbnailReopensWithoutChangingOriginal,FileManagerUITests/WorkspaceUITests/testConcealedEntryAndUnsavedDraftSurviveBackgroundLock
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="build/audit4-continuation/prior-7"
+          mkdir -p "$out"
+          printf '%s\n' "$SCOPE" > "$out/selected.txt"
+          rc=0
+          bash scripts/test-apple.sh "$TARGET" "$SCOPE" > >(tee "$out/console.log") 2>&1 || rc=$?
+          printf '%s\n' "$rc" > "$out/exit.txt"
+          if [ -f build/xcodebuild.log ]; then cp build/xcodebuild.log "$out/xcodebuild.log"; fi
+          if [ -f build/web-fixture.log ]; then cp build/web-fixture.log "$out/fixture.log"; fi
+          if [ -d build/SimulatorTests.xcresult ]; then
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results summary --path build/SimulatorTests.xcresult > "$out/summary.json"
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results tests --path build/SimulatorTests.xcresult > "$out/tests.json" || true
+          fi
+          python3 - "$out/summary.json" "$EXPECTED" "$rc" <<'PY'
+          import json,os,pathlib,sys
+          p=pathlib.Path(sys.argv[1]); expected=int(sys.argv[2]); rc=int(sys.argv[3])
+          if not p.is_file(): raise SystemExit("No actual test result summary")
+          d=json.loads(p.read_text()); counts=[int(d.get(k,0)) for k in ["passedTests","failedTests","skippedTests"]]
+          print("Observed pass/fail/skip",counts,"expected",expected)
+          if sum(counts)>=expected and sum(counts[:2])>=expected:
+              with open(os.environ["GITHUB_OUTPUT"],"a") as f: f.write("executed=true\n")
+          if sum(counts)<expected or counts[1] or counts[2] or rc: raise SystemExit("Not all selected methods passed")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.prior_7.outcome != 'skipped' }}
+        timeout-minutes: 4
+        with:
+          name: audit4-updated-prior-7
+          path: build/audit4-continuation/prior-7
+          if-no-files-found: warn
+      - name: prior-8 (10 selected tests)
+        id: prior_8
+        if: ${{ !cancelled() && steps.focus.outputs.executed == 'true' }}
+        timeout-minutes: 20
+        env:
+          FM_NATIVE_DOWNLOAD_LIVE: '0'
+          FM_TOUR_MINUTES: '18'
+          TARGET: 'FileManagerUITests'
+          EXPECTED: '10'
+          SCOPE: >-
+            FileManagerUITests/BrowserChromeUITests/testBackAndForwardAcrossTabs,FileManagerUITests/BrowserChromeUITests/testBlockingAnOpenedPopupUsesItsFirstRedirectAddressAndWebsiteScope,FileManagerUITests/BrowserChromeUITests/testReturningFromHomeWithWebKeyboardKeepsDraftAndBottomOfPageUsable,FileManagerUITests/LookTour/testAlbumsAndPickers,FileManagerUITests/LookTour/testKeysAndCorners,FileManagerUITests/LookTour/testSessions,FileManagerUITests/LookTour/testUnlock,FileManagerUITests/ScreenTour/testViewersAndSettings,FileManagerUITests/ThumbnailFramePlaybackUITests/testFramesTransportAdvancesThenPausesWithoutLeavingFramesMode,FileManagerUITests/WorkspaceUITests/testDoubleTapSeeksBarsHideAndPullDownCloses
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="build/audit4-continuation/prior-8"
+          mkdir -p "$out"
+          printf '%s\n' "$SCOPE" > "$out/selected.txt"
+          rc=0
+          bash scripts/test-apple.sh "$TARGET" "$SCOPE" > >(tee "$out/console.log") 2>&1 || rc=$?
+          printf '%s\n' "$rc" > "$out/exit.txt"
+          if [ -f build/xcodebuild.log ]; then cp build/xcodebuild.log "$out/xcodebuild.log"; fi
+          if [ -f build/web-fixture.log ]; then cp build/web-fixture.log "$out/fixture.log"; fi
+          if [ -d build/SimulatorTests.xcresult ]; then
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results summary --path build/SimulatorTests.xcresult > "$out/summary.json"
+            perl -e 'alarm shift; exec @ARGV or exit 127' 75 xcrun xcresulttool get test-results tests --path build/SimulatorTests.xcresult > "$out/tests.json" || true
+          fi
+          python3 - "$out/summary.json" "$EXPECTED" "$rc" <<'PY'
+          import json,os,pathlib,sys
+          p=pathlib.Path(sys.argv[1]); expected=int(sys.argv[2]); rc=int(sys.argv[3])
+          if not p.is_file(): raise SystemExit("No actual test result summary")
+          d=json.loads(p.read_text()); counts=[int(d.get(k,0)) for k in ["passedTests","failedTests","skippedTests"]]
+          print("Observed pass/fail/skip",counts,"expected",expected)
+          if sum(counts)>=expected and sum(counts[:2])>=expected:
+              with open(os.environ["GITHUB_OUTPUT"],"a") as f: f.write("executed=true\n")
+          if sum(counts)<expected or counts[1] or counts[2] or rc: raise SystemExit("Not all selected methods passed")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.prior_8.outcome != 'skipped' }}
+        timeout-minutes: 4
+        with:
+          name: audit4-updated-prior-8
+          path: build/audit4-continuation/prior-8
+          if-no-files-found: warn
