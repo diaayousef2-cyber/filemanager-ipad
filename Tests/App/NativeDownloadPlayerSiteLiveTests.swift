@@ -22,7 +22,12 @@ import XCTest
             // Match the actual fetched resource's PATH, not a parent HTML player's ?url=
             // parameter. An arbitrary external media request remains blocked. Real player
             // documents linking to the one authorized test signal may finish navigation.
-            rules.append(["trigger":["url-filter":"^https?://[^/?#]+/[^?#]*\\." + ext + "([/?#]|$)"],"action":block])
+            // WebKit's content-rule language explicitly rejects alternation. Two
+            // literal rules preserve the path-suffix boundary without matching ?url= links.
+            let prefix = "^https?://[^/?#]+/[^?#]*\\." + ext
+            for boundary in ["$", "[/?#]"] {
+                rules.append(["trigger":["url-filter":prefix + boundary],"action":block])
+            }
         }
         // Keep the rule language within WebKit's supported regex subset.
         for path in ["bipbop_", "img_bipbop_"] {
@@ -30,9 +35,12 @@ import XCTest
         }
         let json = String(decoding: try JSONSerialization.data(withJSONObject:rules), as: UTF8.self)
         let list: WKContentRuleList = try await withCheckedThrowingContinuation { completion in
-            WKContentRuleListStore.default().compileContentRuleList(forIdentifier:"NativePublisherTestSignalsOnly-path-v2",encodedContentRuleList:json) { value,error in
+            WKContentRuleListStore.default().compileContentRuleList(forIdentifier:"NativePublisherTestSignalsOnly-path-v3",encodedContentRuleList:json) { value,error in
                 if let value { completion.resume(returning:value) }
-                else { completion.resume(throwing:error ?? CocoaError(.fileReadUnknown)) }
+                else {
+                    print("NATIVE_SITE_ISOLATION_ERROR | \(error?.localizedDescription ?? "content rule unavailable")")
+                    completion.resume(throwing:error ?? CocoaError(.fileReadUnknown))
+                }
             }
         }
         view.configuration.userContentController.add(list)
@@ -211,4 +219,8 @@ import XCTest
     func test14DevCommunityAuthorPublishedReferenceExample() async throws {
         try await NativeSiteRun.run(.init("DEV Community","https://dev.to/masonwritescode/build-a-custom-hls-player-in-react-with-hlsjs-no-wrapper-libraries-pm9",[host],mp4,target:1_200_000,copy:true))
     }
+    func test15HLSJSOfficialSelectableAppleAdvancedHEVC() async throws {
+        try await player("hls.js","https://hlsjs.video-dev.org/demo/",hevc,"Advanced stream.*HEVC/H.264")
+    }
+
 }
