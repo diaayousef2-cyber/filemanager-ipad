@@ -1,0 +1,18 @@
+name: Audit4 synthetic stream seek
+on:
+  push:
+    branches: ['bench/audit4-synthetic-seek']
+permissions:
+  contents: read
+jobs:
+  seek:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y python3 clang ffmpeg
+      - run: python3 scripts/host-swift-check.py --only downloads --part streams --cases 1 --jobs 3 --part-timeout 300
+      - run: |
+          BIN=$(swift build -c release --package-path build/host-swift --show-bin-path)
+          python3 Tests/Host/check_download_seeks.py --binary "$BIN/DownloadChecks"
