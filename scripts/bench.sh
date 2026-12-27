@@ -41,12 +41,23 @@ for _ in 1 2; do
   stage "Simulator not ready ($booted), once more"; xcrun simctl shutdown all; bash scripts/tour.sh boot </dev/null; booted=$?
 done
 cp -R build/look "$results/0-boot/"; send "simulator: $booted"
-# What lies there from before was for an earlier Mac.
-last=$(git ls-remote origin "refs/heads/$prefix/next" | cut -f1); [ -z "$last" ] || [ "$(git fetch -q --depth 1 origin "$prefix/next" && git log -1 --format=%ct FETCH_HEAD)" -lt "$opened" ] || last=
+# Ignore a task left by an earlier Mac only after checking its exact commit.
+last=; first=1
 while [ $SECONDS -lt 20400 ]; do
-  now=$(git ls-remote origin "refs/heads/$prefix/next" | cut -f1)
-  if [ -z "$now" ] || [ "$now" = "$last" ]; then sleep 15; continue; fi
-  last=$now; git fetch -q --depth 1 origin "$prefix/next" && git checkout -qf FETCH_HEAD || { stage "Could not fetch $now"; continue; }
+  if ! now=$(git ls-remote origin "refs/heads/$prefix/next" | cut -f1); then sleep 15; continue; fi
+  if [ -z "$now" ]; then first=0; sleep 15; continue; fi
+  if [ "$now" = "$last" ]; then sleep 15; continue; fi
+  # A task may be replaced between ls-remote and fetch. Never run the replacement
+  # under the old SHA, and never consume the task on a transient Git failure.
+  if ! git fetch -q --depth 1 origin "$prefix/next" || ! fetched=$(git rev-parse --verify FETCH_HEAD) || [ "$fetched" != "$now" ]; then
+    stage "Task changed or fetch failed; polling again"; sleep 15; continue
+  fi
+  if [ "$first" = 1 ]; then
+    submitted=$(git log -1 --format=%ct "$now") || { sleep 15; continue; }
+    if [ "$submitted" -lt "$opened" ]; then first=0; last=$now; sleep 15; continue; fi
+  fi
+  git checkout -qf "$now" || { stage "Could not check out $now; polling again"; sleep 15; continue; }
+  first=0; last=$now
   task=$(sed -n 1p bench-task.txt | tr -d '\r'); stage "Task $task, $now"; rm -rf "$results"; mkdir -p "$results"; echo "$now" > "$results/commit.txt"
   grep -q '^end' bench-task.txt && { echo end > "$results/done.txt"; send "$task: end"; break; }
   if grep -qE '^(units|walk)' bench-task.txt; then
