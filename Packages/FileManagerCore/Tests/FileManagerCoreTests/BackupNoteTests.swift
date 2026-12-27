@@ -59,10 +59,14 @@ final class BackupNoteTests: XCTestCase {
         _ = try await vault.backup(into: drive)
         _ = try await vault.createText(name: "b.txt", text: "2", parent: nil)
         let one = try await vault.backupToUpdate(in: drive), two = try await vault.backupToUpdate(in: drive)
-        let first = try XCTUnwrap(one), second = try XCTUnwrap(two), gate = Gate()
+        let entered = expectation(description: "first update entered its copy phase")
+        let first = try XCTUnwrap(one), second = try XCTUnwrap(two), gate = Gate(entered: entered)
         let running = Task { try await vault.updateBackup(first) { _, _ in gate.pass() } }
-        while !gate.reached { try await Task.sleep(for: .milliseconds(5)) }
+        defer { gate.open(); running.cancel() }
+        await fulfillment(of: [entered], timeout: 5)
+        guard gate.reached else { return } // fulfillment already recorded the missing callback
         do { _ = try await vault.updateBackup(second); XCTFail("Two updates ran at once") } catch FMError.unsupported {}
+        XCTAssertFalse(gate.timedOut, "The second update waited for the first instead of refusing the collision")
         gate.open()
         let report = try await running.value
         XCTAssertEqual(report.updated, 1); XCTAssertEqual(report.damaged, [])
@@ -74,13 +78,18 @@ final class BackupNoteTests: XCTestCase {
     /// Holds whoever passes until it is opened, ten seconds at most.
     private final class Gate: @unchecked Sendable {
         private let condition = NSCondition()
-        private var closed = true, held = false
+        private let entered: XCTestExpectation
+        private var closed = true, held = false, expired = false
+        init(entered: XCTestExpectation) { self.entered = entered }
         var reached: Bool { condition.withLock { held } }
+        var timedOut: Bool { condition.withLock { expired } }
         func pass() {
             condition.lock(); defer { condition.unlock() }
-            held = true
+            if !held { held = true; entered.fulfill() }
             let limit = Date().addingTimeInterval(10)
-            while closed, condition.wait(until: limit) {}
+            while closed {
+                if !condition.wait(until: limit) { expired = true; closed = false; condition.broadcast() }
+            }
         }
         func open() { condition.withLock { closed = false; condition.broadcast() } }
     }
