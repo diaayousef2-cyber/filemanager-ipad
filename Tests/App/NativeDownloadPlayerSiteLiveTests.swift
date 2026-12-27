@@ -19,8 +19,10 @@ import XCTest
         let block: [String: Any] = ["type": "block"]
         var rules: [[String:Any]] = [["trigger":["url-filter":".*","resource-type":["media"]],"action":block]]
         for ext in ["m3u8","mpd","mp4","m4a","m4s","mp3","webm","ts","aac","ogg","opus","mov","flac","cmfv","cmfa"] {
-            // The partial suffix match also excludes query-token variants; this rule is test-only.
-            rules.append(["trigger":["url-filter":"\\." + ext],"action":block])
+            // Match the actual fetched resource's PATH, not a parent HTML player's ?url=
+            // parameter. An arbitrary external media request remains blocked. Real player
+            // documents linking to the one authorized test signal may finish navigation.
+            rules.append(["trigger":["url-filter":"^https?://[^/?#]+/[^?#]*\\." + ext + "([/?#]|$)"],"action":block])
         }
         // Keep the rule language within WebKit's supported regex subset.
         for path in ["bipbop_", "img_bipbop_"] {
@@ -28,7 +30,7 @@ import XCTest
         }
         let json = String(decoding: try JSONSerialization.data(withJSONObject:rules), as: UTF8.self)
         let list: WKContentRuleList = try await withCheckedThrowingContinuation { completion in
-            WKContentRuleListStore.default().compileContentRuleList(forIdentifier:"NativePublisherTestSignalsOnly-v1",encodedContentRuleList:json) { value,error in
+            WKContentRuleListStore.default().compileContentRuleList(forIdentifier:"NativePublisherTestSignalsOnly-path-v2",encodedContentRuleList:json) { value,error in
                 if let value { completion.resume(returning:value) }
                 else { completion.resume(throwing:error ?? CocoaError(.fileReadUnknown)) }
             }
@@ -64,7 +66,7 @@ import XCTest
       if(offered && !remembered)return ['offered',offered];
       for(const a of document.querySelectorAll('a[href]'))if(visible(a) && sameSite(a.href)) {
         const u=resolve(a.href);const tags=[...u.searchParams.values(),u.hash.slice(1)];
-        if(tags.some(v=>matches(v)) && !done.includes(a.href) && !/analy|inspect|validator|tester/i.test(label(a)))return ['navigate',a.href];
+        if(tags.some(v=>matches(v)) && !done.includes(a.href) && /play|watch/i.test(label(a)) && !/analy|inspect|validat|tester|download|convert/i.test(label(a)))return ['navigate',a.href];
       }
       if(!done.includes('choose')) {
         for(const s of document.querySelectorAll('select'))if(visible(s)){
@@ -162,7 +164,9 @@ import XCTest
             try await Task.sleep(for:.milliseconds(250))
         }
         let location=(view.url?.host ?? "-")+(view.url?.path ?? "-")
-        throw NativeSiteRun.issue("player/detection","\(name) page=\(location) availableOffer=\(!offered.isEmpty) actions=\(done.count) selected=\(witness != nil) ready=\(!view.isLoading) status=\(String(last.prefix(100)))")
+        let summary="\(name) page=\(location) availableOffer=\(!offered.isEmpty) actions=\(done.count) selected=\(witness != nil) ready=\(!view.isLoading)"
+        print("NATIVE_SITE_NO_OUTPUT | \(summary)")
+        throw NativeSiteRun.issue("player/detection",summary)
     }
 
     func test01VidiyoDefaultApplePlayer() async throws {
@@ -197,5 +201,14 @@ import XCTest
     }
     func test11VideoJSOfficialPreloadedSourceInPublishedVHSPlayer() async throws {
         try await player("Video.js VHS","https://videojs-http-streaming.netlify.app/",ts,"^Advanced Bipbop - ts and captions")
+    }
+    func test12KinescopeOfficialAppleHEVCSampleButton() async throws {
+        try await player("Kinescope","https://kinescope.com/tools/hls-player",hevc,"^Apple fMP4, HEVC")
+    }
+    func test13StreamlinkRealDocumentationPublishedSample() async throws {
+        try await NativeSiteRun.run(.init("Streamlink documentation","https://streamlink.github.io/api_guide/quickstart.html",[host],classicSmall,target:1_200_000,copy:true))
+    }
+    func test14DevCommunityAuthorPublishedReferenceExample() async throws {
+        try await NativeSiteRun.run(.init("DEV Community","https://dev.to/masonwritescode/build-a-custom-hls-player-in-react-with-hlsjs-no-wrapper-libraries-pm9",[host],mp4,target:1_200_000,copy:true))
     }
 }
