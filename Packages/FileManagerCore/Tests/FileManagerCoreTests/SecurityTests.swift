@@ -82,10 +82,18 @@ final class SecurityTests: XCTestCase {
 
     /// Codecs that wait must not hold the shared threads: the rest of the app goes on.
     func testBlockedWorkLeavesTheSharedThreadsFree() async throws {
+        enum Deadline: Error { case sharedWorkStalled, cancellationIgnored }
         let gate = DispatchSemaphore(value: 0), jobs = 3
-        let blocked = (0..<jobs).map { _ in Task { try await BackgroundWork.run { gate.wait(); return Thread.current.isMainThread } } }
-        let filling = Task { try await BackgroundWork.each(1) { _ in gate.wait() } }
-        try await Task.sleep(for: .milliseconds(100))
+        let entered = expectation(description: "all blocking jobs entered")
+        entered.expectedFulfillmentCount = jobs + 1
+        let hold: @Sendable () throws -> Void = {
+            entered.fulfill()
+            // Release shared threads even when precisely the regression under test occurs.
+            guard gate.wait(timeout: .now() + 15) == .success else { throw Deadline.sharedWorkStalled }
+        }
+        let blocked = (0..<jobs).map { _ in Task { try await BackgroundWork.run { try hold(); return Thread.current.isMainThread } } }
+        let filling = Task { try await BackgroundWork.each(1) { _ in try hold() } }
+        await fulfillment(of: [entered], timeout: 10)
         var sum = 0
         for number in 0..<200 { sum += await Task.detached { number }.value }
         XCTAssertEqual(sum, 19_900)
@@ -93,8 +101,14 @@ final class SecurityTests: XCTestCase {
         for job in blocked { let onMain = try await job.value; XCTAssertFalse(onMain) }
         try await filling.value
         // Cancelling still reaches the work itself.
-        let endless = Task { try await BackgroundWork.run { while true { try Task.checkCancellation(); Thread.sleep(forTimeInterval: 0.002) } } as Void }
-        try await Task.sleep(for: .milliseconds(20)); endless.cancel()
+        let started = expectation(description: "cancellable worker entered")
+        let endless = Task { try await BackgroundWork.run {
+            let deadline = DispatchTime.now() + 15
+            started.fulfill()
+            while DispatchTime.now() < deadline { try Task.checkCancellation(); Thread.sleep(forTimeInterval: 0.002) }
+            throw Deadline.cancellationIgnored
+        } as Void }
+        await fulfillment(of: [started], timeout: 10); endless.cancel()
         do { try await endless.value; XCTFail("not cancelled") } catch { XCTAssertTrue(error is CancellationError) }
     }
     func testUnfinishedStreamDoesNotPublishIntoLockedOrReopenedVault() async throws {
