@@ -26,6 +26,9 @@ class Handler(SimpleHTTPRequestHandler):
     def fixture(self, head):
         address = urlsplit(self.path)
         path = address.path
+        if path.startswith("/native-range-matrix/"):
+            from native_range_matrix import route
+            return route(self, path.removeprefix("/native-range-matrix/"), head)
         if path.startswith("/native-long/"):
             return self.native_long(path.removeprefix("/native-long/"), address.query, head)
         if path.startswith("/native-interop/"):
