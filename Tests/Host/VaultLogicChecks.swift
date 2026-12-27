@@ -412,9 +412,11 @@ extension VaultChecks {
         let changeTime = lap()
         // Trash and restore a whole folder of 999 files.
         var folder = items[0]; folder.trashed = Date()
-        try? inventory.check(InventoryChange(upserts: [folder])); inventory.apply(InventoryChange(upserts: [folder]))
-        folder.trashed = nil
-        try? inventory.check(InventoryChange(upserts: [folder])); inventory.apply(InventoryChange(upserts: [folder]))
+        do {
+            let trash = InventoryChange(upserts: [folder]); try inventory.check(trash); inventory.apply(trash)
+            folder.trashed = nil
+            let restore = InventoryChange(upserts: [folder]); try inventory.check(restore); inventory.apply(restore)
+        } catch { expect(false, "folder Trash/Restore at scale: \(error)"); return }
         let trashTime = lap()
         expect(inventory.visibleCounts[items[0].id] == perFolder + 1, "counts after trash and restore")
         let change = InventoryCodec.encodeChange(InventoryChange(upserts: [item]))
