@@ -1,0 +1,16 @@
+name: Audit4 recovery reading
+on:
+  push:
+    branches: ['bench/audit4-recovery-reading']
+permissions:
+  contents: read
+jobs:
+  reading:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r WindowsRecovery/requirements.txt
+      - run: python3 Tests/Recovery/recovery_v2_tests.py ReadingListTests
