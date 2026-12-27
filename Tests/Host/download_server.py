@@ -113,6 +113,17 @@ class Handler(BaseHTTPRequestHandler):
         query = {name: values[0] for name, values in parse_qs(parts.query, keep_blank_values=True).items()}
         path = unquote(parts.path)
         if path == "/file": return self.file(query)
+        # One ordinary VOD byte-range playlist using our generated opaque data only.
+        # The second nonempty interval is deliberately inconsistent, to exercise
+        # the DownloadCenter's actual refusal to publish an incomplete transfer.
+        if path == "/native-midtransfer.m3u8":
+            size, step = 33_900_000, 8 << 20
+            lines = ["#EXTM3U", "#EXT-X-VERSION:4", "#EXT-X-TARGETDURATION:2", "#EXT-X-PLAYLIST-TYPE:VOD"]
+            for offset in range(0, size, step):
+                url = f"/file?key={query['key']}&size={size}&seed=83"
+                if offset == step: url += "&ranges=wrong"
+                lines += ["#EXTINF:2.0,", f"#EXT-X-BYTERANGE:{min(step, size-offset)}@{offset}", url]
+            return self.reply(200, ("\n".join(lines + ["#EXT-X-ENDLIST"]) + "\n").encode(), {"Content-Type": "application/vnd.apple.mpegurl"})
         if path == "/signed":
             with LOCK:
                 left = TOKENS.get(query.get("token"), 0)

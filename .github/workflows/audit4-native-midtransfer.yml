@@ -1,0 +1,30 @@
+name: Native downloader fresh large-transfer regression
+on:
+  push:
+    branches: ['bench/audit4-native-midtransfer']
+permissions:
+  contents: read
+concurrency:
+  group: audit4-native-midtransfer
+  cancel-in-progress: true
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: apt-get update && apt-get install -y python3 python3-pip clang curl ffmpeg
+      - name: Actual native engine large synthetic transfer cases
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p build
+          python3 scripts/host-swift-check.py --only downloads --part native-midtransfer --jobs 1 --part-timeout 180 2>&1 | tee build/native-midtransfer.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-midtransfer-log
+          path: build/native-midtransfer.log
+          if-no-files-found: warn
