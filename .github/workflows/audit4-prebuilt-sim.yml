@@ -21,8 +21,56 @@ jobs:
       - uses: ./.github/actions/prepare
         with:
           test-only: 'true'
+      - name: Start optional Apple service load guard
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/look/0-boot
+          cat > "$RUNNER_TEMP/audit4-optional-services.py" <<'PY'
+          import os,signal,subprocess,time
+          host={"chronod","photoanalysisd","spotlightknowledged","suggestd","promotedcontentd","amsengagementd"}
+          simulator=host|{"maild","homed","remindd","BackgroundShortcutRunner"}
+          stopped={}
+          running=True
+          def stop(*args):
+              global running
+              running=False
+          signal.signal(signal.SIGTERM,stop)
+          signal.signal(signal.SIGINT,stop)
+          def active():
+              try:
+                  for raw in subprocess.check_output(["ps","-axo","pid=,uid=,state=,comm="],text=True,timeout=8).splitlines():
+                      row=raw.strip().split(None,3)
+                      if len(row)!=4: continue
+                      pid,uid,state,cmd=row
+                      yield int(pid),int(uid),state,cmd
+              except (subprocess.SubprocessError,ValueError): return
+          try:
+              while running:
+                  for pid,uid,state,cmd in active():
+                      if uid!=os.getuid() or pid==os.getpid() or "T" in state: continue
+                      name=os.path.basename(cmd)
+                      scoped=any(x in cmd for x in ("CoreSimulator","simruntime","RuntimeRoot"))
+                      if name not in (simulator if scoped else host): continue
+                      try:
+                          os.kill(pid,signal.SIGSTOP)
+                          stopped[pid]=cmd
+                          print("Paused optional service",pid,name,flush=True)
+                      except (ProcessLookupError,PermissionError): pass
+                  time.sleep(2)
+          finally:
+              for pid,uid,state,cmd in active():
+                  if uid==os.getuid() and stopped.get(pid)==cmd:
+                      try: os.kill(pid,signal.SIGCONT)
+                      except (ProcessLookupError,PermissionError): pass
+          PY
+          nohup python3 -u "$RUNNER_TEMP/audit4-optional-services.py" </dev/null > build/look/0-boot/optional-services.log 2>&1 &
+          echo $! > build/look/0-boot/optional-watcher.pid
+          sleep 3
+          kill -0 "$(cat build/look/0-boot/optional-watcher.pid)"
       - name: Boot simulator before downloading products
-        timeout-minutes: 18
+        timeout-minutes: 22
         shell: bash
         run: |
           set -euo pipefail
@@ -33,6 +81,12 @@ jobs:
           test -n "$device"
           perl -e 'alarm shift; exec @ARGV or exit 127' 120 xcrun simctl boot "$device" || echo "Checking boot status"
           perl -e 'alarm shift; exec @ARGV or exit 127' 600 xcrun simctl bootstatus "$device" -b
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            load=$(sysctl -n vm.loadavg | awk '{print int($2)}')
+            echo "Simulator settling: load $load"
+            [ "$load" -lt 25 ] && break
+            sleep 15
+          done
           perl -e 'alarm shift; exec @ARGV or exit 127' 100 xcrun simctl io "$device" screenshot build/look/0-boot/empty.png
           test -s build/look/0-boot/empty.png
       - uses: actions/download-artifact@v4
@@ -44,7 +98,7 @@ jobs:
           path: build
       - name: Unpack and verify exact prebuilt products
         id: products
-        timeout-minutes: 10
+        timeout-minutes: 14
         shell: bash
         run: |
           set -euo pipefail
@@ -62,6 +116,12 @@ jobs:
           assert pathlib.Path(name).name==name and name.endswith(".xctestrun") and (root/name).is_file()
           print("Verified prebuilt app and test products",m["commit"])
           PY
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            load=$(sysctl -n vm.loadavg | awk '{print int($2)}')
+            echo "Simulator settling: load $load"
+            [ "$load" -lt 25 ] && break
+            sleep 15
+          done
           perl -e 'alarm shift; exec @ARGV or exit 127' 100 xcrun simctl io "$(cat build/device.txt)" screenshot build/look/0-boot/ready.png
       - uses: actions/upload-artifact@v4
         if: always()
@@ -213,4 +273,18 @@ jobs:
         with:
           name: audit4-prebuilt-8-walk
           path: build/tour
+          if-no-files-found: warn
+      - name: Resume optional services
+        if: always()
+        timeout-minutes: 2
+        run: |
+          if [ -s build/look/0-boot/optional-watcher.pid ]; then
+            kill -TERM "$(cat build/look/0-boot/optional-watcher.pid)" 2>/dev/null || true
+          fi
+          sleep 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: audit4-optional-services-log
+          path: build/look/0-boot/optional-services.log
           if-no-files-found: warn
