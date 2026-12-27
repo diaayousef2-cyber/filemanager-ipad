@@ -1,7 +1,7 @@
 name: Native publisher compatibility host verification
 on:
   push:
-    branches: ['bench/audit4-native-host-47']
+    branches: ['bench/audit4-native-host-47-retry']
 permissions:
   contents: read
 concurrency:
@@ -21,6 +21,8 @@ jobs:
           FM_NATIVE_DOWNLOAD_LIVE: '1'
         shell: bash
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" = "$GITHUB_SHA"
           python3 Tests/Tooling/NativeHostAudit/run.py --root "$GITHUB_WORKSPACE" --evidence "$RUNNER_TEMP/native-host-47" --jobs 2 --build-jobs 3
       - uses: actions/upload-artifact@v4
         if: always()
