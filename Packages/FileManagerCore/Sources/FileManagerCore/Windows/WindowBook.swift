@@ -102,7 +102,9 @@ public struct WindowBook: Codable, Equatable, Sendable {
         if records.isEmpty {
             // A directory in this slot is damaged state, not a tree that cleanup owns.
             guard try FileSystemSupport.Stamp.existing(url) != nil else { return }
-            do { try FileManager.default.removeItem(at: url) }
+            // A directory could also arrive *after* the check above. Only unlink a file;
+            // a recursive Foundation removal must never own the tree that replaced it.
+            do { try FileSystemSupport.unlinkFile(url) }
             catch let error where FileSystemSupport.isMissing(error) { return }
             return
         }

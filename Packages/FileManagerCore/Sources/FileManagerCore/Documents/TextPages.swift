@@ -23,7 +23,7 @@ public struct TextPages: Sendable, Equatable {
         self.bytes = bytes; self.size = size; self.reach = reach; kind = Self.kind(head)
         // A short rest belongs to the part before it.
         let rest = bytes > UInt64(reach) ? bytes - UInt64(reach) : 0
-        count = max(1, Int(clamping: (rest + UInt64(size) - 1) / UInt64(size)))
+        count = rest == 0 ? 1 : Int(clamping: 1 + (rest - 1) / UInt64(size))
     }
     private static func kind(_ data: Data) -> Kind {
         let head = [UInt8](data.prefix(4_096))

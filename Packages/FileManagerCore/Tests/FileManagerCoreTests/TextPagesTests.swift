@@ -3,6 +3,18 @@ import XCTest
 
 /// Texts too long for the editor, in parts.
 final class TextPagesTests: XCTestCase {
+    func testLastPageAtMaximumReportedLengthStaysWithinTheResource() {
+        // Use a logical size only; no large file or buffer is allocated.
+        for bytes in [UInt64.max - 524_288, UInt64.max - 65_536, UInt64.max] {
+            let pages = TextPages(bytes: bytes, head: Data())
+            XCTAssertGreaterThan(pages.count, 1)
+            let last = pages.window(pages.count), before = pages.window(pages.count - 1)
+            XCTAssertLessThan(before.offset, last.offset)
+            XCTAssertLessThanOrEqual(UInt64(before.count), bytes - before.offset)
+            XCTAssertEqual(UInt64(last.count), bytes - last.offset)
+            XCTAssertLessThanOrEqual(last.count, TextPages.pageBytes + 65_537)
+        }
+    }
     private struct Numbers: RandomNumberGenerator {
         var state: UInt64
         mutating func next() -> UInt64 { state &+= 0x9E37_79B9_7F4A_7C15; var z = state; z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9; z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB; return z ^ (z >> 31) }

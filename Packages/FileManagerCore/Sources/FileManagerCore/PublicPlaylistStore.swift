@@ -79,12 +79,22 @@ private struct PublicMetadataFile<Value: Codable & Equatable & Sendable>: Sendab
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let output = try PathPolicy.child(url.lastPathComponent, of: directory)
-        try FileSystemSupport.publish(encoded, to: output, replacing: expected != nil, validate: {
+        var staged: FileSystemSupport.Stamp?
+        try FileSystemSupport.publish(encoded, to: output, replacing: expected != nil, prepare: { staged = try FileSystemSupport.Stamp($0) }, validate: {
             try Task.checkCancellation()
             guard try FileSystemSupport.Stamp.existing(output) == expected else { throw FMError.conflict }
         })
+        // Keep the stamp of the bytes we actually published. In particular, never adopt the
+        // identity of a different file someone placed at this name during the directory flush.
+        let published = try FileSystemSupport.Stamp(output)
+        if published.inode == 0 || staged?.sameContent(as: published) != true {
+            // A filesystem can implement a move by copying. Only in this unusual case do
+            // we re-read the bounded bytes before accepting a different object as our own.
+            guard try BoundedIO.read(output, limit: limit) == encoded,
+                  try FileSystemSupport.Stamp.existing(output) == published else { throw FMError.conflict }
+        }
         try FileSystemSupport.synchronizeDirectory(directory)
-        stamp = try FileSystemSupport.Stamp(output); cached = lists
+        stamp = published; cached = lists
     }
 }
 
