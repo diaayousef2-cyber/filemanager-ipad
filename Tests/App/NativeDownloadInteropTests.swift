@@ -10,6 +10,7 @@ import FileManagerCore
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let model: AppModel
     private var window: UIWindow?
+    private weak var previousKeyWindow: UIWindow?
     let prior = DownloadSettings.load()
     var browser: BrowserModel { model.browser }
     var center: DownloadCenter { model.downloads }
@@ -19,12 +20,13 @@ import FileManagerCore
         center.change { $0 = DownloadSettings(); $0.askBefore = false; $0.organizeByKind = false; $0.retries = false }
         // Real browsing happens in a foreground scene. A detached WKWebView can legitimately pause
         // DOM scanning/timers; do not turn that simulator harness artifact into a site failure.
-        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
-            XCTFail("No simulator UIWindowScene to host the web view"); return
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }) else {
+            XCTFail("No active simulator UIWindowScene to host the web view"); return
         }
+        previousKeyWindow = scene.windows.first { $0.isKeyWindow }
         let window = UIWindow(windowScene: scene), controller = UIViewController()
         controller.view = browser.currentView
-        window.rootViewController = controller; window.isHidden = false
+        window.rootViewController = controller; window.makeKeyAndVisible(); window.layoutIfNeeded()
         self.window = window
         browser.visitWindow = { [weak window] in window }
     }
@@ -38,21 +40,39 @@ import FileManagerCore
     func close() {
         browser.suspend()
         window?.isHidden = true
+        previousKeyWindow?.makeKey()
         center.suspend()
         prior.save()
         try? FileManager.default.removeItem(at: root)
     }
     func discover(_ page: URL, timeout: TimeInterval = 30, until: ([MediaLink]) -> Bool) async throws -> [MediaLink] {
         browser.navigate(page.absoluteString)
-        _ = browser.currentView
+        let view = browser.currentView
+        // UIKit ordinarily attaches the selected tab, including if navigation created a replacement.
+        if let window, view.window !== window { window.rootViewController?.view = view; window.layoutIfNeeded() }
         let deadline = Date().addingTimeInterval(timeout)
+        var openedPanel = false
         repeat {
+            // BrowserView's actual Detected Media entry calls scanMedia once when the menu opens.
+            if !openedPanel, view.url != nil, !view.isLoading {
+                openedPanel = true; browser.scanMedia()
+            }
             let links = browser.discovered[browser.selectedTab] ?? []
             if until(links) { return links }
             try await Task.sleep(for: .milliseconds(120))
         } while Date() < deadline
         let links = browser.discovered[browser.selectedTab] ?? []
-        XCTFail("No requested media from \(page.host ?? "") at \(page.path); saw \(links.map { $0.url.lastPathComponent })")
+        // Diagnose publisher/renderer/bridge differences without dumping a document or URL queries.
+        let script = """
+            JSON.stringify({ready:document.readyState,visible:document.visibilityState,
+            bridge:typeof window[\(BundledScript.literal(BrowserMediaScript.tools))]?.scan,
+            videos:document.querySelectorAll('video').length,sources:document.querySelectorAll('source[src]').length,
+            download:document.querySelectorAll('a[download]').length,webm:document.querySelectorAll('a[href*=".webm"]').length,
+            enclosure:document.querySelectorAll('link[rel~="enclosure"]').length,frames:document.querySelectorAll('iframe').length})
+            """
+        let details = (try? await view.evaluateJavaScript(script)) as? String ?? "DOM unavailable"
+        let final = (view.url?.host ?? "-") + (view.url?.path ?? "-")
+        XCTFail("No requested media from \(page.host ?? "") at \(page.path); final=\(final) mounted=\(view.window != nil) panelScan=\(openedPanel) \(details); saw \(links.map { $0.url.lastPathComponent })")
         return links
     }
     func outputURL(limit: Int, timeout: TimeInterval = 55) async throws -> URL {
