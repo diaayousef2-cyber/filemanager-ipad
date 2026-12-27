@@ -1,0 +1,24 @@
+name: Audit4 host download zero-case verdict
+on:
+  push:
+    branches: ['bench/audit4-download-verdict']
+permissions:
+  contents: read
+jobs:
+  verdict:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y python3 clang
+      - run: python3 scripts/host-swift-check.py --only downloads --part streams --cases 1 --jobs 3 --part-timeout 300
+      - run: |
+          BIN=$(swift build -c release --package-path build/host-swift --show-bin-path)
+          set +e
+          "$BIN/DownloadChecks" 0x5eed20261205 1 nonexistent-fixture-part > verdict.txt 2>&1
+          rc=$?
+          set -e
+          cat verdict.txt
+          test "$rc" = 2
+          ! grep -q 'DOWNLOAD_CHECKS passed' verdict.txt
