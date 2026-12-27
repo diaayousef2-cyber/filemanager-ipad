@@ -29,8 +29,8 @@ class Handler(SimpleHTTPRequestHandler):
             # Ordinary publisher declarations. Payload is our committed, synthetic video-only VP9 fixture.
             kind = path.removeprefix("/native-interop/")
             if kind == "players":
-                return self.send_fixture(b'<!doctype html><title>Two peers</title><iframe name="first" src="/native-interop/player"></iframe><iframe name="second" src="/native-interop/player"></iframe>', "text/html", head)
-            if kind == "player":
+                return self.send_fixture(b'<!doctype html><title>Two peers</title><iframe name="first" src="/native-interop/peer-player"></iframe><iframe name="second" src="/native-interop/peer-player"></iframe>', "text/html", head)
+            if kind == "peer-player":
                 # Both frames load exactly the same page and each owns a first <video>. Their
                 # labels/addresses differ; no script, manifest or network service outside this fixture.
                 page = b"""<!doctype html><title>Peer</title><video preload="none" id="clip"></video>
