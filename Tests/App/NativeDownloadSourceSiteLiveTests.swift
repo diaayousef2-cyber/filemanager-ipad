@@ -168,4 +168,8 @@ import XCTest
         let facts=try await NativeSiteRun.verify(out,expected:duration,expectedAudio:nil)
         print("NATIVE_SITE_OUTPUT | \(c.id) | page=\(c.page.absoluteString) | selected=\(offer.host ?? "")\(offer.path) | route=\(route)-record-stop | \(facts)")
     }
+    func test09BitmovinPublishedFMP4PictureOnly() async throws {
+        try await picture(.init("Bitmovin","https://bitmovin.com/demos/hls-fmp4",["cdn.bitmovin.com"],"/m3u8s-fmp4/f08e80da-bf1d-4e3d-8899-f0f6155f6efa.m3u8",limit:115_000_000,copy:true))
+    }
+
 }
