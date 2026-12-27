@@ -57,7 +57,7 @@ extension AppModel {
                 let ledger = UndoLedger(self, "Import"), receipts = ImportReceipts()
                 var replacing: [String] = []
                 @MainActor func finish() async -> (undo: UUID?, kept: Bool, ids: [String]) {
-                    let all = receipts.snapshot(), ids = all.vault.map(\.uuidString) + all.files.map(\.path) + replacing
+                    let all = receipts.snapshot(), ids = all.vault.map(\.id.uuidString) + all.files.map(\.path) + replacing
                     ledger.added(receipts)
                     let end = await self.settle(ledger, arrived: ids, completed)
                     return (end.undo, end.kept, ids)
@@ -100,21 +100,25 @@ extension AppModel {
             return path
         case (.vaultFolder(let parent), .privateItem(let original)):
             guard let session else { throw FMError.locked }
-            let candidate: UUID
+            let candidate: VaultUndoReceipt
             if Self.isDirectory(source) {
-                guard let id = UUID(uuidString: try await importVaultFolder(source, parent: parent, session: session, strict: true)) else { throw FMError.invalidData }
-                candidate = id
-            } else { candidate = try await vault.importFile(source, parent: parent, session: session).id }
+                candidate = try await importVaultFolder(source, parent: parent, session: session, strict: true)
+            } else {
+                let row = try await vault.importFile(source, parent: parent, session: session)
+                candidate = .init(published: row, session: session)
+            }
+            let exchange: (added: VaultUndoReceipt, displaced: VaultUndoReceipt)
             do {
                 try Task.checkCancellation()
-                try await vault.commitImportReplacement(candidate: candidate, replacing: original.id, named: original.name, parent: parent, session: session, expectedOriginalStorage: original.storageID)
+                exchange = try await vault.commitImportReplacement(candidate: candidate.id, replacing: original.id, named: original.name, parent: parent,
+                                                                    session: session, expectedOriginalStorage: original.storageID, expectedCandidate: candidate)
             } catch {
-                await takeBack([candidate], session: session)
+                await takeBack(candidate, session: session)
                 throw error
             }
-            ledger.add(.vaultTrashed([original.id])); ledger.add(.vaultAdded([candidate]))
+            ledger.add(.vaultTrashed([exchange.displaced])); ledger.add(.vaultAdded([exchange.added]))
             await retirePrivateOpenItems([original.id], session: session)
-            return candidate.uuidString
+            return exchange.added.id.uuidString
         default: throw FMError.invalidPath
         }
     }
@@ -142,13 +146,13 @@ extension AppModel {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 guard Self.isDirectory(url) else { files.append(url); continue }
-                do { imported.append(try await importVaultFolder(url, parent: parent, session: session, created: { receipts?.folder($0) })) }
+                do { imported.append(try await importVaultFolder(url, parent: parent, session: session, published: { receipts?.folder($0) }).id.uuidString) }
                 catch { if Self.stopsJob(error) { throw error }; job?.fail(url.lastPathComponent, error) }
             }
             // Security scope is needed while reading; files keep theirs for the whole batch.
             let scopes = files.map { $0.startAccessingSecurityScopedResource() }
             defer { for (url, scoped) in Swift.zip(files, scopes) where scoped { url.stopAccessingSecurityScopedResource() } }
-            let result = try await vault.importFiles(files, parent: parent, session: session, committed: { receipts?.vaultBatch($0) }, progress: progress)
+            let result = try await vault.importFiles(files, parent: parent, session: session, committed: { receipts?.vaultBatch($0, session: session) }, progress: progress)
             for failure in result.failures { job?.fail(failure) }
             imported += result.items.map(\.id.uuidString)
         case .publicFolder(let folder):
@@ -169,30 +173,38 @@ extension AppModel {
     }
 
     /// A private item made for a replacement that did not happen goes to Recently Deleted, also when the job was cancelled.
-    func takeBack(_ ids: [UUID], session: UUID) async { await Task { try? await self.vault.moveToTrash(ids, session: session) }.value }
+    func takeBack(_ item: VaultUndoReceipt, session: UUID) async {
+        _ = await Task { try? await self.vault.undoAdded([item], session: session) }.value
+    }
 
     /// What computers leave in folders for themselves. Everything else with a dot in front is the owner's.
     nonisolated static func isLeftover(_ name: String) -> Bool {
         name.hasPrefix("._") || [".DS_Store", ".localized", ".Trashes", ".fseventsd", ".Spotlight-V100", ".TemporaryItems", ".DocumentRevisions-V100", "__MACOSX"].contains(name)
     }
-    /// Recreates a folder tree inside the private library. Returns the new folder ID. `strict` imports
-    /// everything or throws, for a folder that is going to replace another one.
-    func importVaultFolder(_ url: URL, parent: UUID?, session token: UUID, strict: Bool = false, depth: Int = 0, created: ((UUID) -> Void)? = nil) async throws -> String {
+    /// Only this import's immutable commits count, including partial work after interruption.
+    /// Another window adding files to the new folder cannot give us custody of those files.
+    func importVaultFolder(_ url: URL, parent: UUID?, session token: UUID, strict: Bool = false, depth: Int = 0,
+                           published: ((VaultUndoReceipt) -> Void)? = nil) async throws -> VaultUndoReceipt {
         guard depth < 256 else { throw FMError.tooLarge }
         let folder = try await vault.createFolder(name: FileNaming.accepted(url.lastPathComponent), parent: parent, uniquing: true, session: token)
-        created?(folder.id)
+        let owned = ImportChildReceipts()
         do {
-            try await importVaultChildren(of: url, into: folder.id, session: token, strict: strict, depth: depth)
-            return folder.id.uuidString
+            try await importVaultChildren(of: url, into: folder.id, session: token, strict: strict, depth: depth, owned: owned)
         } catch {
-            if strict && depth == 0 { await takeBack([folder.id], session: token) }
+            let partial = owned.finish(folder, session: token)
+            if strict && depth == 0 { await takeBack(partial, session: token) }
+            else { published?(partial) }
             throw error
         }
+        let made = owned.finish(folder, session: token)
+        published?(made)
+        return made
     }
 
-    /// Populate an already-created root so the caller can choose when (and under what
-    /// name) that root is published. The hot child/file import path is shared.
-    func importVaultChildren(of url: URL, into id: UUID, session token: UUID, strict: Bool, depth: Int = 0) async throws {
+    /// Populate an already-created root; the builder receives the published children rather
+    /// than looking them up again after another job might have changed them.
+    func importVaultChildren(of url: URL, into id: UUID, session token: UUID, strict: Bool, depth: Int = 0,
+                             owned: ImportChildReceipts) async throws {
         let children: [(url: URL, folder: Bool)] = try await BackgroundWork.run {
             let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey]
             return try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: Array(keys)).compactMap { (child: URL) -> (url: URL, folder: Bool)? in
@@ -210,10 +222,10 @@ extension AppModel {
         }
         for child in children where child.folder {
             try Task.checkCancellation()
-            do { _ = try await importVaultFolder(child.url, parent: id, session: token, strict: strict, depth: depth + 1) }
+            do { _ = try await importVaultFolder(child.url, parent: id, session: token, strict: strict, depth: depth + 1, published: { owned.folder($0) }) }
             catch { if strict || Self.stopsJob(error) { throw error }; JobContext.job?.fail(child.url.lastPathComponent, error) }
         }
-        let result = try await vault.importFiles(children.filter { !$0.folder }.map(\.url), parent: id, session: token)
+        let result = try await vault.importFiles(children.filter { !$0.folder }.map(\.url), parent: id, session: token, committed: { owned.files($0, session: token) })
         if strict, let failure = result.failures.first { throw FMError.unsupported(failure.name + ": " + failure.message) }
         for failure in result.failures { JobContext.job?.fail(failure) }
     }

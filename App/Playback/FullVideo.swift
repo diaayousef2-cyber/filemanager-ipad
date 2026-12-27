@@ -74,12 +74,13 @@ extension AppModel {
             guard let keptReader = try? await vault.reader(for: made.id, session: token) else { return (entry, nil) }
             let witnesses = [id: reader.openingRevision, made.id: keptReader.openingRevision]
             await vault.release(keptReader)
+            let gone: [VaultUndoReceipt]
             do {
-                try await vault.moveToTrash([id], expectedStorage: [id: storage], keeping: [id: (made.id, made.storageID)],
+                gone = try await vault.trashPublications([id], expectedStorage: [id: storage], keeping: [id: (made.id, made.storageID)],
                                             scanStamps: witnesses, session: token)
             } catch { return (entry, nil) }
             if entry.name != name, (try? await vault.rename(made.id, name: name, session: token)) != nil { entry.name = name }
-            return (entry, .vaultTrashed([id]))
+            return (entry, .vaultTrashed(gone))
         }
 
         guard let originalPath = source.publicPath else { throw FMError.invalidPath }

@@ -76,7 +76,7 @@ import FileManagerCore
         let saved = try await model.publishFullVideo(file, named: source.name, beside: AppModel.entry(source), original: nil,
                                                      reader: reader, session: token, replace: true)
         guard case .vaultTrashed(let ids)? = saved.change else { return XCTFail("Private original must be recoverable") }
-        XCTAssertEqual(ids, [source.id]); XCTAssertEqual(saved.entry.name, source.name)
+        XCTAssertEqual(ids.map(\.id), [source.id]); XCTAssertEqual(saved.entry.name, source.name)
         let keptID = try XCTUnwrap(saved.entry.vaultID)
         let kept = try await model.vault.reader(for: keptID, session: token)
         XCTAssertEqual(try kept.all(limit: 16), rendered)

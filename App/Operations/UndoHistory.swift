@@ -13,10 +13,10 @@ enum ReversibleChange: Sendable {
     case vaultRenamed([VaultNamedMove])
     /// Recently Deleted identifiers of public items.
     case publicTrashed([UUID])
-    case vaultTrashed([UUID])
+    case vaultTrashed([VaultUndoReceipt])
     /// Items that now exist (created, copied, imported or restored).
     case publicAdded([String])
-    case vaultAdded([UUID])
+    case vaultAdded([VaultUndoReceipt])
     /// Finished downloads that left the list with their files, or came back.
     case downloadsRemoved([RemovedDownload])
     case downloadsReturned([RemovedDownload])
@@ -35,7 +35,15 @@ enum ReversibleChange: Sendable {
         case .publicAdded(let paths): return paths.allSatisfy { receipts[$0] != nil }
         case .publicToned(let tones): return tones.allSatisfy { receipts[$0.path] != nil }
         case .publicRenamed(let pairs), .publicMoved(let pairs): return pairs.allSatisfy { receipts[$0.to] != nil }
-        default: return true // Private IDs or unique, app-owned trash IDs.
+        default: return true // Private publications carry their own evidence; public tombstone IDs are unique.
+        }
+    }
+    func permitsPrivatePublications(in session: UUID?) -> Bool {
+        switch self {
+        case .vaultAdded(let items), .vaultTrashed(let items):
+            guard let session else { return false }
+            return items.allSatisfy { $0.session == session }
+        default: return true
         }
     }
     /// What to call it when it cannot be reversed.
@@ -44,6 +52,7 @@ enum ReversibleChange: Sendable {
         case .publicMoved(let pairs), .publicRenamed(let pairs): return pairs.first.map { AppModel.name(of: $0.to) } ?? "Item"
         case .publicAdded(let paths): return paths.first.map(AppModel.name(of:)) ?? "Item"
         case .publicToned(let tones): return tones.first.map { AppModel.name(of: $0.path) } ?? "Item"
+        case .vaultTrashed(let r), .vaultAdded(let r): return r.first?.item.name ?? "Item"
         default: return "Item"
         }
     }
@@ -75,7 +84,8 @@ enum ReversibleChange: Sendable {
         case .publicMoved(let value), .publicRenamed(let value): return value.isEmpty
         case .vaultMoved(let value): return value.isEmpty
         case .vaultRenamed(let value): return value.isEmpty
-        case .publicTrashed(let value), .vaultTrashed(let value): return value.isEmpty
+        case .publicTrashed(let value): return value.isEmpty
+        case .vaultTrashed(let value): return value.isEmpty
         case .publicAdded(let value): return value.isEmpty
         case .vaultAdded(let value): return value.isEmpty
         case .downloadsRemoved(let value), .downloadsReturned(let value): return value.isEmpty
@@ -166,7 +176,8 @@ extension AppModel {
         // The step belongs to the library on screen; inside the private library it may also hold
         // changes to the public area (made through its Public folder).
         let kept = changes.filter { !$0.isEmpty }
-        guard !kept.isEmpty, kept.allSatisfy({ $0.hasWitnesses(in: publicIdentities) }) else { return nil }
+        let privateSession = privateLibrary ? privateAlbumSession : nil
+        guard !kept.isEmpty, kept.allSatisfy({ $0.hasWitnesses(in: publicIdentities) && $0.permitsPrivatePublications(in: privateSession) }) else { return nil }
         // Never synthesize a witness from a path here: external Files may
         // have replaced it between publication and delayed Undo registration.
         let step = UndoStep(action: action, privateLibrary: privateLibrary, changes: kept, publicIDs: publicIdentities)
@@ -204,7 +215,15 @@ extension AppModel {
             do {
                 for change in units {
                     try Task.checkCancellation()
-                    do { opposite.append(try await self.reverse(change, job: job, identities: step.publicIDs, session: session, shelf: targetShelf, receipts: &receipts)) }
+                    do {
+                        // For private compound roots, validate all unchanged items in one actor turn.
+                        // Retrying one by one would hide a valid nested selection before restoring it.
+                        if step.refused, let safe = try await self.retryPrivateCustody(change, job: job, session: session) {
+                            opposite.append(safe)
+                        } else {
+                            opposite.append(try await self.reverse(change, job: job, identities: step.publicIDs, session: session, shelf: targetShelf, receipts: &receipts))
+                        }
+                    }
                     catch {
                         if !step.refused || Self.stopsJob(error) { throw error }
                         let parts = change.single
@@ -256,6 +275,21 @@ extension AppModel {
         showToast((undoing ? "Undid " : "Redid ") + step.action.lowercased(), symbol: undoing ? "arrow.uturn.backward.circle.fill" : "arrow.uturn.forward.circle.fill")
         return true
     }
+    private func retryPrivateCustody(_ change: ReversibleChange, job: FileJob, session: UUID?) async throws -> ReversibleChange? {
+        let publications: [VaultUndoReceipt], deleted: Bool
+        switch change {
+        case .vaultAdded(let r): publications = r; deleted = false
+        case .vaultTrashed(let r): publications = r; deleted = true
+        default: return nil
+        }
+        guard let session else { throw FMError.locked }
+        let inverse = try await vault.undoUnchanged(publications, deleted: deleted, session: session)
+        let reversed = Set(inverse.map(\.id))
+        for item in publications where !reversed.contains(item.id) { job.fail(item.item.name, FMError.conflict) }
+        if !deleted { await retirePrivateOpenItems(reversed, session: session) }
+        return deleted ? .vaultAdded(inverse) : .vaultTrashed(inverse)
+    }
+
     /// Performs the opposite of `change` and returns the change that reverses that.
     private func reverse(_ change: ReversibleChange, job: FileJob, identities: [String: PublicFileIdentity], session: UUID?, shelf: LibraryShelf, receipts: inout [String: PublicFileIdentity]) async throws -> ReversibleChange {
         func checked(_ path: String) throws -> PublicFileIdentity {
@@ -295,20 +329,19 @@ extension AppModel {
                 restored.append(receipt.path); receipts[receipt.path] = receipt.identity
             }
             return .publicAdded(restored)
-        case .vaultTrashed(let ids):
-            let restored = try await vault.restoreFromTrash(ids, session: session)
-            // Deleted for good or put back by hand meanwhile: that must not read as undone.
-            if restored.count < ids.count { job.fail(ids.count - restored.count == 1 ? "1 item" : "\(ids.count - restored.count) items", FMError.unsupported("No longer in Recently Deleted.")) }
-            return .vaultAdded(restored.map(\.id))
+        case .vaultTrashed(let publications):
+            guard let session else { throw FMError.locked }
+            return .vaultAdded(try await vault.undoTrashed(publications, session: session))
         case .publicAdded(let paths):
             for path in paths { _ = try checked(path) }
             let ids = try await publicStore.moveToTrash(paths, identities: identities)
             retirePublicOpenItems(Set(paths))
             return .publicTrashed(ids)
-        case .vaultAdded(let ids):
-            try await vault.moveToTrash(ids, session: session)
-            await retirePrivateOpenItems(Set(ids), session: session)
-            return .vaultTrashed(ids)
+        case .vaultAdded(let publications):
+            guard let session else { throw FMError.locked }
+            let gone = try await vault.undoAdded(publications, session: session)
+            await retirePrivateOpenItems(Set(gone.map(\.id)), session: session)
+            return .vaultTrashed(gone)
         case .downloadsRemoved(let entries): downloads.putBack(entries); return .downloadsReturned(entries)
         case .downloadsReturned(let entries): downloads.remove(entries.map(\.item.id)); return .downloadsRemoved(entries)
         case .publicToned(let tones):

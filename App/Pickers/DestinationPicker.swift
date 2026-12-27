@@ -208,7 +208,7 @@ struct DestinationPicker: View {
                     let folder = try await model.vault.createFolder(name: name.isEmpty ? "New Folder" : name, parent: id, uniquing: name.isEmpty, session: token)
                     guard tree.current else { return }
                     made = PickerFolder(id: folder.id.uuidString, name: folder.name, target: .vaultFolder(folder.id))
-                    model.recordUndo("New Folder", privateLibrary: true, [.vaultAdded([folder.id])])
+                    model.recordUndo("New Folder", privateLibrary: true, [.vaultAdded([.init(published: folder, session: token)])])
                 }
                 tree.expanded.insert(parent.id)
                 tree.reload(parent.id)

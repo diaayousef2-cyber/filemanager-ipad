@@ -23,8 +23,9 @@ extension AppModel {
             let ledger = UndoLedger(self, "New Folder")
             switch target {
             case .vaultFolder(let parent):
+                guard let session else { throw FMError.locked }
                 let folder = try await self.vault.createFolder(name: value, parent: parent, uniquing: trimmed.isEmpty, session: session)
-                ledger.add(.vaultAdded([folder.id])); self.reveal(folder.id.uuidString, of: job)
+                ledger.add(.vaultAdded([.init(published: folder, session: session)])); self.reveal(folder.id.uuidString, of: job)
             case .publicFolder(let folder):
                 let receipt = try await self.publicStore.createFolderPublication(value, in: folder, uniquing: trimmed.isEmpty)
                 ledger.added(receipt); self.reveal(receipt.path, of: job)
@@ -47,10 +48,11 @@ extension AppModel {
             var moved = movable.count
             switch target {
             case .vaultFolder(let parent):
+                guard let session else { throw FMError.locked }
                 let top = try await self.vault.topLevel(movable.compactMap(\.vaultID))
                 let byID = Dictionary(movable.compactMap { row in row.vaultID.map { ($0, row) } }, uniquingKeysWith: { a, _ in a })
                 let folder = try await self.vault.createFolder(name: value, parent: parent, uniquing: true, session: session)
-                ledger.add(.vaultAdded([folder.id]))
+                ledger.add(.vaultAdded([.init(published: folder, session: session)]))
                 let requests = try top.map { id -> VaultNamedMove in
                     guard let row = byID[id] else { throw FMError.conflict }; return try Self.namedMove(row, to: folder.id)
                 }
@@ -79,8 +81,9 @@ extension AppModel {
             let entry: ExplorerEntry, ledger = UndoLedger(self, "New Text File")
             switch target {
             case .vaultFolder(let parent):
-                entry = Self.entry(try await self.vault.createText(name: value, text: "", parent: parent, uniquing: true, session: session))
-                if let id = entry.vaultID { ledger.add(.vaultAdded([id])) }
+                guard let session else { throw FMError.locked }
+                let created = try await self.vault.createText(name: value, text: "", parent: parent, uniquing: true, session: session)
+                entry = Self.entry(created); ledger.add(.vaultAdded([.init(published: created, session: session)]))
             case .publicFolder(let folder):
                 let receipt = try await self.publicStore.savePublication(Data(), named: value, in: folder), path = receipt.path
                 entry = ExplorerEntry(id: path, name: (path as NSString).lastPathComponent, kind: FileKind(extension: ExplorerArrangement.pathExtension(path)),
@@ -127,8 +130,9 @@ extension AppModel {
             let ledger = UndoLedger(self, verb == "Saved" ? "Paste" : "New File"), made: String
             switch target {
             case .vaultFolder(let parent):
-                let id = try await self.vault.importData(data, name: name, parent: parent, uniquing: true, session: session).id
-                ledger.add(.vaultAdded([id])); made = id.uuidString
+                guard let session else { throw FMError.locked }
+                let created = try await self.vault.importData(data, name: name, parent: parent, uniquing: true, session: session)
+                ledger.add(.vaultAdded([.init(published: created, session: session)])); made = created.id.uuidString
             case .publicFolder(let folder):
                 let receipt = try await self.publicStore.savePublication(data, named: name, in: folder)
                 ledger.added(receipt); made = receipt.path

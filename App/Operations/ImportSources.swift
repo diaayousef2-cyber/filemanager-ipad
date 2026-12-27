@@ -52,14 +52,29 @@ struct DisposableImports {
     }
 }
 
-/// The vault emits committed batches synchronously from its actor. Preserve
-/// only small root IDs in RAM so a later cancellation/full disk still yields
-/// Undo for already-published imports (never for uncommitted staging).
+/// Only roots actually committed by this job may become its Undo. Complete folder
+/// witnesses are retained as one root value, not an array of descendant records.
 final class ImportReceipts: @unchecked Sendable {
     private let lock = NSLock()
-    private var privateIDs: [UUID] = [], publications: [PublicPublication] = []
-    func vaultBatch(_ batch: [FileManagerCore.LibraryItem]) { lock.withLock { privateIDs.append(contentsOf: batch.map(\.id)) } }
-    func folder(_ id: UUID) { lock.withLock { privateIDs.append(id) } }
+    private var roots: [VaultUndoReceipt] = [], publications: [PublicPublication] = []
+    func vaultBatch(_ batch: [FileManagerCore.LibraryItem], session: UUID) {
+        lock.withLock { roots.append(contentsOf: batch.map { .init(published: $0, session: session) }) }
+    }
+    func folder(_ value: VaultUndoReceipt) { lock.withLock { roots.append(value) } }
     func published(_ value: PublicPublication) { lock.withLock { publications.append(value) } }
-    func snapshot() -> (vault: [UUID], files: [PublicPublication]) { lock.withLock { (privateIDs, publications) } }
+    func snapshot() -> (vault: [VaultUndoReceipt], files: [PublicPublication]) { lock.withLock { (roots, publications) } }
+}
+
+/// A single directory, including partial commits before cancellation. Batches may arrive on
+/// the vault actor; the owner finishes the receipt once the awaited child imports have returned.
+final class ImportChildReceipts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var children = VaultUndoChildren()
+    func folder(_ child: VaultUndoReceipt) { lock.withLock { children.append(child) } }
+    func files(_ rows: [FileManagerCore.LibraryItem], session: UUID) {
+        lock.withLock { for row in rows { children.append(.init(published: row, session: session)) } }
+    }
+    func finish(_ root: FileManagerCore.LibraryItem, session: UUID) -> VaultUndoReceipt {
+        lock.withLock { children.finish(root: root, session: session) }
+    }
 }

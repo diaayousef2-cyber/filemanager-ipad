@@ -60,9 +60,14 @@ import FileManagerCore
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = AppModel.testing(root); await model.start(); try await model.openTestVault()
         defer { model.lock(); try? FileManager.default.removeItem(at: root) }
-        var ids: [UUID] = []
-        for name in ["A.txt", "B.txt", "C.txt"] { ids.append(try await model.vault.importData(Data(name.utf8), name: name, parent: nil).id) }
-        XCTAssertNotNil(model.recordUndo("Import", privateLibrary: true, [.vaultAdded(ids)]))
+        let session = try await model.vault.metadataSession()
+        var made: [VaultUndoReceipt] = []
+        for name in ["A.txt", "B.txt", "C.txt"] {
+            let item = try await model.vault.importData(Data(name.utf8), name: name, parent: nil, session: session)
+            made.append(.init(published: item, session: session))
+        }
+        let ids = made.map(\.id)
+        XCTAssertNotNil(model.recordUndo("Import", privateLibrary: true, [.vaultAdded(made)]))
         try await model.vault.deletePermanently([ids[1]])
         model.undo(); try await model.settled()
         var left = try await model.vault.list(parent: nil).map(\.id)

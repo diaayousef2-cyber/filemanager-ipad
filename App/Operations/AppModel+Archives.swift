@@ -35,7 +35,7 @@ extension AppModel {
                     return packed
                 }
                 let made = try await self.vault.importFile(packed, name: name, parent: parent, session: session)
-                ledger.add(.vaultAdded([made.id])); self.reveal(made.id.uuidString, of: job)
+                ledger.add(.vaultAdded([.init(published: made, session: session)])); self.reveal(made.id.uuidString, of: job)
             } else {
                 let paths = try items.map { entry -> String in
                     _ = try self.publicExportURL(entry); guard let path = entry.publicPath else { throw FMError.invalidPath }; return path
@@ -94,10 +94,10 @@ extension AppModel {
                 guard let session else { throw FMError.locked }
                 var parent = entry.parentID
                 if case .vaultFolder(let chosen)? = target { parent = chosen }
-                let made = try await self.publishPrivateExtraction(named: folder.lastPathComponent, parent: parent, session: session) { candidate in
-                    try await self.importVaultChildren(of: folder, into: candidate.id, session: session, strict: true)
+                let made = try await self.publishPrivateExtraction(named: folder.lastPathComponent, parent: parent, session: session) { candidate, owned in
+                    try await self.importVaultChildren(of: folder, into: candidate.id, session: session, strict: true, owned: owned)
                 }
-                ledger.add(.vaultAdded([made.id])); self.reveal(made.id.uuidString, of: job)
+                ledger.add(.vaultAdded([made])); self.reveal(made.id.uuidString, of: job)
             } else if let path = entry.publicPath {
                 var parent = PublicStore.parent(of: path)
                 if case .publicFolder(let chosen)? = target { parent = chosen }
@@ -114,16 +114,15 @@ extension AppModel {
     /// a full disk or a failed copy cannot expose partial contents under the finished name.
     /// A failed fill keeps recoverable children: another window may have added items, too.
     func publishPrivateExtraction(named name: String, parent: UUID?, session: UUID,
-                                  fill: (LibraryItem) async throws -> Void) async throws -> LibraryItem {
+                                  fill: (LibraryItem, ImportChildReceipts) async throws -> Void) async throws -> VaultUndoReceipt {
         let pending = try await vault.createFolder(name: FileNaming.accepted("Unfinished extraction - " + name),
                                                    parent: parent, uniquing: true, session: session)
-        try await fill(pending)
+        let children = ImportChildReceipts()
+        try await fill(pending, children)
         try Task.checkCancellation()
-        // Same session, same UUID, same parent and exact original root name. If someone
-        // renamed or moved it meanwhile, leave it alone. A competing final name is kept.
-        let publish = VaultNamedMove(id: pending.id, expected: .init(pending), parent: parent, name: name)
-        guard let made = try await vault.moveWithNames([publish], session: session).first else { throw FMError.invalidData }
-        return made
+        // Same session, same root and only the children our own import actually published.
+        let owned = children.finish(pending, session: session)
+        return try await vault.publishExtractedFolder(owned, named: name, session: session)
     }
 
 }

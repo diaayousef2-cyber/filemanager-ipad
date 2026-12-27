@@ -19,7 +19,7 @@ extension AppModel {
         var moved: Set<String> = []
         return startJob("Moving " + Format.count(items.count, "item") + " to Recently Deleted", symbol: "trash", weight: .light,
                         cleanup: { completed?(moved) }) { job in
-            var trashIDs: [UUID] = [], finished = false
+            var trashIDs: [UUID] = [], privateTrash: [VaultUndoReceipt] = [], finished = false
             let useVault = items.contains { $0.vaultID != nil }
             defer {
                 let current = self.fileInteractionSession == origin
@@ -27,10 +27,10 @@ extension AppModel {
                 // opened a vault while the operation ran. Private results stay in their epoch.
                 if !moved.isEmpty, !useVault { self.retirePublicOpenItems(moved) }
                 if !moved.isEmpty, current { self.selecting = false }
-                let change: ReversibleChange = useVault ? .vaultTrashed(trashIDs) : .publicTrashed(trashIDs)
+                let change: ReversibleChange = useVault ? .vaultTrashed(privateTrash) : .publicTrashed(trashIDs)
                 // Lock may already have cleared this vault's in-memory history while
                 // a durable move was finishing. Never reinsert private IDs afterwards.
-                let undo = trashIDs.isEmpty || (privateMode && !current) ? nil : self.recordUndo("Delete", privateLibrary: privateMode, [change])
+                let undo = change.isEmpty || (privateMode && !current) ? nil : self.recordUndo("Delete", privateLibrary: privateMode, [change])
                 if finished, current {
                     let text = moved.isEmpty ? "No items were moved" :
                         (items.count == 1 ? "“" + items[0].name + "”" : Format.count(moved.count, "item")) + " moved to Recently Deleted"
@@ -67,8 +67,8 @@ extension AppModel {
                 let guards = keeping, observations = stamps
                 let _: [UUID] = try await self.eachChunk(items.compactMap(\.vaultID), job: job, name: Self.names(items)) { chunk in
                     do {
-                        try await self.vault.moveToTrash(chunk, expectedStorage: expected, expectedLocations: places, keeping: guards, scanStamps: observations, session: session)
-                        moved.formUnion(chunk.map(\.uuidString)); trashIDs.append(contentsOf: chunk)
+                        let published = try await self.vault.trashPublications(chunk, expectedStorage: expected, expectedLocations: places, keeping: guards, scanStamps: observations, session: session)
+                        moved.formUnion(chunk.map(\.uuidString)); privateTrash.append(contentsOf: published)
                         await self.retirePrivateOpenItems(Set(chunk), session: session)
                         return []
                     } catch { throw revisionMessage(error) }
@@ -108,11 +108,12 @@ extension AppModel {
             let ledger = UndoLedger(self, "Restore")
             defer { ledger.record() }
             if privateMode {
+                guard let session else { throw FMError.locked }
                 let dates = Dictionary(items.compactMap { row -> (UUID, Date)? in
                     guard let id = row.trashedID, let stamp = row.deleted else { return nil }; return (id, stamp)
                 }, uniquingKeysWith: { first, _ in first })
-                let _: [UUID] = try await self.eachChunk(items.compactMap(\.trashedID), job: job, name: Self.names(items, trashed: true), committed: { ledger.add(.vaultAdded($0)) }) {
-                    try await self.vault.restoreFromTrash($0, expectedDeleted: dates, session: session).map(\.id)
+                let _: [VaultUndoReceipt] = try await self.eachChunk(items.compactMap(\.trashedID), job: job, name: Self.names(items, trashed: true), committed: { ledger.add(.vaultAdded($0)) }) {
+                    try await self.vault.restoredPublications($0, expectedDeleted: dates, session: session)
                 }
             } else {
                 for (index, item) in items.enumerated() {

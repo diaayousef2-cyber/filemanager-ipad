@@ -110,7 +110,7 @@ extension AppModel {
             let receipts = ImportReceipts(), ledger = UndoLedger(self, "Import from Photos")
             @MainActor func finish() async -> (undo: UUID?, text: String) {
                 ledger.added(receipts)
-                let published = receipts.snapshot(), ids = published.vault.map(\.uuidString) + published.files.map(\.path)
+                let published = receipts.snapshot(), ids = published.vault.map(\.id.uuidString) + published.files.map(\.path)
                 let end = await self.settle(ledger, arrived: ids, context.arrival)
                 let text = ids.isEmpty ? "Nothing was imported from Photos" : "Imported " + Format.count(ids.count, "item") + " from Photos" + (end.kept ? " into the album" : "")
                 job.outcome = text
@@ -125,7 +125,7 @@ extension AppModel {
                 // Keep large provider-file leases alive even along a throwing/cancellation path.
                 defer { withExtendedLifetime(batch) {} }
                 let result = try await self.vault.importSources(batch.map(\.source), parent: parent, session: session,
-                    committed: { receipts.vaultBatch($0) })
+                    committed: { receipts.vaultBatch($0, session: session) })
                 done += batch.count
                 for failure in result.failures { job.fail(failure) }
                 if let last = result.items.last { lastID = last.id.uuidString }

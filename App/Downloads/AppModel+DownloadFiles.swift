@@ -20,8 +20,8 @@ extension AppModel {
                 guard let session else { throw FMError.locked }
                 for entry in removed {
                     guard case .vaultItem(let id)? = entry.item.location, await self.vault.isVisible(id) else { kept.append(entry.item.name); continue }
-                    try await self.vault.moveToTrash([id], session: session)
-                    moved.insert(id.uuidString); step.append(.vaultTrashed([id]))
+                    let published = try await self.vault.trashPublications([id], session: session)
+                    moved.insert(id.uuidString); step.append(.vaultTrashed(published))
                     await self.retirePrivateOpenItems([id], session: session)
                 }
             } else {

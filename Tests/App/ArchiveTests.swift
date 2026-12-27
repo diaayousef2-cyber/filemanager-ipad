@@ -93,7 +93,7 @@ final class ArchiveTests: XCTestCase {
         let model = AppModel.testing(root)
         let token = try await model.vault.setupSession(passcode: "2468")
         do {
-            _ = try await model.publishPrivateExtraction(named: "Work", parent: nil, session: token) { pending in
+            _ = try await model.publishPrivateExtraction(named: "Work", parent: nil, session: token) { pending, _ in
                 _ = try await model.vault.importData(Data([37]), name: "first.txt", parent: pending.id, session: token)
                 await model.vault.lock() // Last imported child succeeded, but final publication hasn't run.
             }
@@ -117,7 +117,7 @@ final class ArchiveTests: XCTestCase {
         let token = try await model.vault.setupSession(passcode: "2468")
         let other = try await model.vault.createFolder(name: "Work", parent: nil, session: token)
         do {
-            _ = try await model.publishPrivateExtraction(named: "Work", parent: nil, session: token) { pending in
+            _ = try await model.publishPrivateExtraction(named: "Work", parent: nil, session: token) { pending, _ in
                 try await model.vault.rename(pending.id, name: "Keep my edits", session: token)
                 _ = try await model.vault.importData(Data([51]), name: "my-note.txt", parent: pending.id, session: token)
             }
@@ -127,8 +127,8 @@ final class ArchiveTests: XCTestCase {
         let renamed = try XCTUnwrap(retained.first { $0.name == "Keep my edits" })
         let notes = try await model.vault.list(parent: renamed.id, session: token)
         XCTAssertEqual(notes.map(\.name), ["my-note.txt"])
-        let ours = try await model.publishPrivateExtraction(named: "Work", parent: nil, session: token) { _ in }
-        XCTAssertEqual(ours.name, "Work (1)"); XCTAssertNotEqual(ours.id, other.id)
+        let ours = try await model.publishPrivateExtraction(named: "Work", parent: nil, session: token) { _, _ in }
+        XCTAssertEqual(ours.item.name, "Work (1)"); XCTAssertNotEqual(ours.id, other.id)
         let original = try await model.vault.item(other.id)
         XCTAssertEqual(original.name, "Work"); XCTAssertNil(original.trashed)
     }

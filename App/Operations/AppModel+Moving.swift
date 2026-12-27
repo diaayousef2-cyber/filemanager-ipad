@@ -109,45 +109,47 @@ extension AppModel {
         let byID = Dictionary(items.compactMap { entry in entry.vaultID.map { ($0, entry) } }, uniquingKeysWith: { first, _ in first })
         let normal = ids.filter { replaced[byID[$0]?.name ?? ""] == nil }
         let note: @MainActor ([FileManagerCore.LibraryItem]) -> Void = { batch in
-            if copy { ledger.add(.vaultAdded(batch.map(\.id))); return }
             ledger.add(.vaultMoved(batch.compactMap { item -> VaultNamedMove? in
                 guard let source = byID[item.id], let original = try? Self.namedMove(source, to: parent),
                       original.expected.parent != item.parent || original.expected.name != item.name else { return nil }
                 return original.reversed(after: item)
             }))
         }
-        var made: [FileManagerCore.LibraryItem] = try await eachChunk(normal, job: job, name: Self.names(items), committed: note) { chunk in
-            if copy { return try await self.vault.transfer(chunk, to: parent, copy: true, session: session) }
-            let requests = try chunk.map { id -> VaultNamedMove in
-                guard let source = byID[id] else { throw FMError.conflict }; return try Self.namedMove(source, to: parent)
+        var made: [FileManagerCore.LibraryItem]
+        if copy {
+            let copies: [VaultUndoReceipt] = try await eachChunk(normal, job: job, name: Self.names(items), committed: { ledger.add(.vaultAdded($0)) }) {
+                try await self.vault.copyPublications($0, to: parent, session: session)
             }
-            return try await self.vault.moveWithNames(requests, session: session)
+            made = copies.map(\.item)
+        } else {
+            made = try await eachChunk(normal, job: job, name: Self.names(items), committed: note) { chunk in
+                let requests = try chunk.map { id -> VaultNamedMove in
+                    guard let source = byID[id] else { throw FMError.conflict }; return try Self.namedMove(source, to: parent)
+                }
+                return try await self.vault.moveWithNames(requests, session: session)
+            }
         }
         for id in ids {
             guard let item = byID[id], case .privateItem(let previous)? = replaced[item.name] else { continue }
             do {
                 try Task.checkCancellation()
-                let source = try copy ? nil : Self.namedMove(item, to: parent)
-                var candidate = id
                 if copy {
-                    guard let staged = try await vault.transfer([id], to: parent, copy: true, session: session).first else { throw FMError.invalidData }
-                    candidate = staged.id
-                }
-                do {
-                    if copy {
-                        try await vault.commitImportReplacement(candidate: candidate, replacing: previous.id, named: previous.name, parent: parent, session: session, expectedOriginalStorage: previous.storageID)
-                    } else {
-                        try await vault.commitMoveReplacement(candidate: id, replacing: previous.id, named: previous.name, from: item.parentID, to: parent, session: session,
-                                                              expectedOriginalStorage: previous.storageID, expectedCandidateStorage: item.storage)
-                    }
-                } catch { if copy { await takeBack([candidate], session: session) }; throw error }
-                ledger.add(.vaultTrashed([previous.id]))
-                if copy { ledger.add(.vaultAdded([candidate])) } else if let source {
-                    let expected = VaultMoveLocation(parent: parent, name: previous.name, storageID: source.expected.storageID)
-                    ledger.add(.vaultMoved([.init(id: id, expected: expected, parent: item.parentID, name: item.name)]))
+                    guard let staged = try await vault.copyPublications([id], to: parent, session: session).first else { throw FMError.invalidData }
+                    do {
+                        let exchange = try await vault.commitImportReplacement(candidate: staged.id, replacing: previous.id, named: previous.name, parent: parent,
+                                                                                session: session, expectedOriginalStorage: previous.storageID, expectedCandidate: staged)
+                        ledger.add(.vaultTrashed([exchange.displaced])); ledger.add(.vaultAdded([exchange.added]))
+                        made.append(exchange.added.item)
+                    } catch { await takeBack(staged, session: session); throw error }
+                } else {
+                    let source = try Self.namedMove(item, to: parent)
+                    let exchange = try await vault.commitMoveReplacement(candidate: id, replacing: previous.id, named: previous.name, from: item.parentID, to: parent, session: session,
+                                                                         expectedOriginalStorage: previous.storageID, expectedCandidateStorage: item.storage)
+                    ledger.add(.vaultTrashed([exchange.displaced]))
+                    ledger.add(.vaultMoved([source.reversed(after: exchange.placed)]))
+                    made.append(exchange.placed)
                 }
                 await retirePrivateOpenItems([previous.id], session: session)
-                made.append(try await vault.item(candidate))
             } catch { if Self.stopsJob(error) { throw error }; job.fail(item.name, error) }
         }
         let done = Set(made.map(\.id))
@@ -170,9 +172,10 @@ extension AppModel {
             var made: [String] = []
             do {
                 // One folder at a time: the library makes the copies of one folder all or not at all.
-                for (_, siblings) in Dictionary(grouping: items.filter { $0.vaultID != nil }, by: \.parentID) {
-                    let _: [UUID] = try await self.eachChunk(siblings.compactMap(\.vaultID), job: job, name: Self.names(items), committed: { ledger.add(.vaultAdded($0)); made += $0.map(\.uuidString) }) {
-                        try await self.vault.duplicate($0, session: session).map(\.id)
+                for (parent, siblings) in Dictionary(grouping: items.filter { $0.vaultID != nil }, by: \.parentID) {
+                    guard let session else { throw FMError.locked }
+                    let _: [VaultUndoReceipt] = try await self.eachChunk(siblings.compactMap(\.vaultID), job: job, name: Self.names(items), committed: { ledger.add(.vaultAdded($0)); made += $0.map(\.id.uuidString) }) {
+                        try await self.vault.copyPublications($0, to: parent, session: session, besideOriginals: true)
                     }
                 }
                 let paths = PublicStore.topLevel(items.compactMap(\.publicPath))

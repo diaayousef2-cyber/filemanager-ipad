@@ -21,7 +21,7 @@ import FileManagerCore
     static func joined(_ changes: [ReversibleChange]) -> [ReversibleChange] {
         var result: [ReversibleChange] = [], at = 0
         while at < changes.count {
-            var paths: [String] = [], tones: [ReversibleChange.PublicTone] = [], pairs: [ReversibleChange.PathPair] = [], ids: [UUID] = [], next = at
+            var paths: [String] = [], tones: [ReversibleChange.PublicTone] = [], pairs: [ReversibleChange.PathPair] = [], privateItems: [VaultUndoReceipt] = [], next = at
             switch changes[at] {
             case .publicAdded:
                 while next < changes.count, case .publicAdded(let more) = changes[next] { paths += more; next += 1 }
@@ -30,8 +30,8 @@ import FileManagerCore
                 while next < changes.count, case .publicMoved(let more) = changes[next] { pairs += more; next += 1 }
                 result.append(.publicMoved(pairs))
             case .vaultAdded:
-                while next < changes.count, case .vaultAdded(let more) = changes[next] { ids += more; next += 1 }
-                result.append(.vaultAdded(ids))
+                while next < changes.count, case .vaultAdded(let more) = changes[next] { privateItems += more; next += 1 }
+                result.append(.vaultAdded(privateItems))
             case .publicToned:
                 while next < changes.count, case .publicToned(let more) = changes[next] { tones += more; next += 1 }
                 result.append(.publicToned(tones))
