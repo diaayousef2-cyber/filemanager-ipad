@@ -125,11 +125,21 @@ extension BrowserModel {
     }
 
     func addFilterList(_ input: String) async -> Bool {
+        await addFilterList(input, loading: shield.addCustomList)
+    }
+
+    func addFilterList(_ input: String, loading: @MainActor (URL) async throws -> (ShieldCustomList, ShieldListState)) async -> Bool {
+        guard !shield.closed, !Task.isCancelled else { return false }
         guard let url = BrowserPreferences.address(input) else { error = "Enter the full address of a filter list."; return false }
-        guard preferences.shield.custom.count < ShieldSettings.maximumCustomLists else { error = "Up to \(ShieldSettings.maximumCustomLists) lists can be added."; return false }
+        let limit = ShieldSettings.maximumCustomLists
         guard !preferences.shield.custom.contains(where: { $0.url == url }) else { error = "That list is already added."; return false }
+        guard !shield.pendingCustomListURLs.contains(url) else { error = "That list is already being added."; return false }
+        guard preferences.shield.custom.count + shield.pendingCustomListURLs.count < limit else { error = "Up to \(limit) lists can be added."; return false }
+        shield.pendingCustomListURLs.insert(url)
+        defer { shield.pendingCustomListURLs.remove(url) }
         do {
-            let (list, state) = try await shield.addCustomList(url)
+            let (list, state) = try await loading(url)
+            guard !shield.closed, !Task.isCancelled else { shield.discardDownload(list.id); return false }
             changeShieldSettings { settings in
                 settings.custom.append(list)
                 settings.lists[list.id] = state

@@ -24,6 +24,8 @@ import FileManagerCore
     @Published var phase = Phase.idle
     @Published var statistics: ShieldStatistics?
     @Published var updating = false
+    /// Windows in this library reserve the URL and one slot before starting a custom list download.
+    var pendingCustomListURLs: Set<URL> = []
     /// A personal change is being compiled; tabs waiting for it reload when it is ready.
     @Published var applying = false
     /// Lists whose downloaded copy (or bundled one) cannot be read: they go on with the bundled copy, or without, until they are
@@ -125,6 +127,7 @@ import FileManagerCore
         onChange = nil; onDamage = nil
         volatileRules.removeAll()
         volatileSources.removeAll()
+        pendingCustomListURLs.removeAll()
         lists = []; currentSources = []; pageRules = nil; hosts = nil; genericIndex = nil
         essential = nil; personalList = nil
         let pending = waiters; waiters.removeAll()
