@@ -287,7 +287,7 @@ public enum StreamCatalog {
         }
         var captions: [String: StreamSubtitleChoice] = [:]
         for rendition in master.renditions where rendition.kind == .subtitles && rendition.url != nil {
-            let id = "sub|" + (rendition.language ?? "") + "|" + rendition.name
+            let id = subtitleID(rendition)
             if captions[id] == nil { captions[id] = StreamSubtitleChoice(id: id, name: rendition.name, language: rendition.language, isDefault: rendition.isDefault, forced: rendition.forced) }
         }
         return StreamOptions(format: .hls, source: source, isLive: isLive, duration: duration,
@@ -304,6 +304,10 @@ public enum StreamCatalog {
     }
     static func audioID(_ rendition: HLSRendition) -> String {
         "aud|" + (rendition.language ?? "") + "|" + rendition.name + "|" + (rendition.channels ?? "")
+    }
+
+    private static func subtitleID(_ rendition: HLSRendition) -> String {
+        "sub|" + (rendition.language ?? "") + "|" + rendition.name
     }
 
     /// The variant and renditions for a selection.
@@ -331,11 +335,21 @@ public enum StreamCatalog {
             let members = master.renditions.filter { $0.kind == .audio && $0.group == group }
             if !members.isEmpty, members.allSatisfy({ $0.url != nil }), let pick = members.first(where: \.isDefault) ?? members.first { audio = [pick] }
         }
-        let subtitles = master.renditions.filter { rendition in
-            rendition.kind == .subtitles && rendition.url != nil && selection.subtitles.contains("sub|" + (rendition.language ?? "") + "|" + rendition.name)
+        // The picker shows English once even when each quality declares its own English
+        // playlist. Pick the playlist belonging to the selected variant, not the first one
+        // in the master. Keep the original first-match fallback when no such group exists.
+        let wantedSubtitles = Set(selection.subtitles)
+        var subtitles: [HLSRendition] = [], positions: [String: Int] = [:]
+        for rendition in master.renditions where rendition.kind == .subtitles && rendition.url != nil {
+            let id = subtitleID(rendition)
+            guard wantedSubtitles.contains(id) else { continue }
+            if let index = positions[id] {
+                if rendition.group == variant?.subtitleGroup && subtitles[index].group != rendition.group { subtitles[index] = rendition }
+            } else {
+                positions[id] = subtitles.count; subtitles.append(rendition)
+            }
         }
-        var seen = Set<String>()
-        return (variant, audio, subtitles.filter { seen.insert(($0.language ?? "") + $0.name).inserted })
+        return (variant, audio, subtitles)
     }
 
     private static func choice(_ variant: HLSVariant) -> StreamVideoChoice {

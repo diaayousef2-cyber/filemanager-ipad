@@ -117,6 +117,24 @@ final class StreamManifestTests: XCTestCase {
         }
     }
 
+    func testHLSSubtitleUsesSelectedVariantsOwnRenditionGroup() throws {
+        let playlist = try master("""
+        #EXTM3U
+        #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="sd",NAME="English",LANGUAGE="en",URI="sd-en.m3u8"
+        #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="hd",NAME="English",LANGUAGE="en",URI="hd-en.m3u8"
+        #EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=640x360,SUBTITLES="sd"
+        sd.m3u8
+        #EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=1920x1080,SUBTITLES="hd"
+        hd.m3u8
+        """)
+        let options = StreamCatalog.options(playlist, source: base, duration: 4, isLive: false, drm: nil)
+        XCTAssertEqual(options.subtitles.count, 1)
+        for (height, expected) in [(360, "sd-en.m3u8"), (1080, "hd-en.m3u8")] {
+            let selection = options.defaultSelection(maximumHeight: height, languages: ["en"])
+            XCTAssertEqual(StreamCatalog.resolve(playlist, selection: selection).subtitles.compactMap { $0.url?.lastPathComponent }, [expected])
+        }
+    }
+
     func testMasterChoicesBestFirstAndResolution() throws {
         let playlist = try master("""
         #EXTM3U
