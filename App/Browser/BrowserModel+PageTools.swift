@@ -99,13 +99,13 @@ extension BrowserModel {
         find?.presentFindNavigator(showingReplace: false)
     }
 
-    func openInNewTab(_ url: URL, background: Bool) {
-        guard Self.allowed(url) else { return }
-        guard hasRoom else { error = "This session has reached its \(Self.tabLimit)-tab limit."; return }
+    @discardableResult func openInNewTab(_ url: URL, background: Bool) -> Bool {
+        guard browsingAvailable, Self.allowed(url) else { return false }
         let opener = selectedTab
         let tab = BrowserTab(title: url.host ?? "New Tab", address: url.absoluteString, group: activeTab.group, opener: opener)
-        insertTab(tab, after: opener, select: !background)
+        guard insertTab(tab, after: opener, select: !background) else { return false }
         if background { loadAhead(tab.id) }
+        return true
     }
 
     func downloadLinked(_ url: URL, page: URL?, tab: UUID) {

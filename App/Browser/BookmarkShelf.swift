@@ -190,7 +190,7 @@ import FileManagerCore
             ]
             if let url = row.address.flatMap(URL.init(string:)) {
                 actions += [
-                    UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.square")) { [weak self] _ in self?.parent.model.openInNewTab(url, background: false); self?.parent.close() },
+                    UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.square")) { [weak self] _ in if let self, parent.model.openInNewTab(url, background: false) { parent.close() } },
                     UIAction(title: "Open in Background", image: UIImage(systemName: "square.on.square.dashed")) { [weak self] _ in self?.parent.model.openInNewTab(url, background: true) },
                     UIAction(title: "Add to Reading List", image: UIImage(systemName: "eyeglasses")) { [weak self] _ in self?.parent.model.addToReadingList(url, title: row.title) },
                     UIAction(title: "Copy Link", image: UIImage(systemName: "link")) { _ in UIPasteboard.general.url = url }

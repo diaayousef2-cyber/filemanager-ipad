@@ -53,7 +53,7 @@ struct BrowserHistoryPanel: View {
         Section("Recently Closed Tabs") {
             ForEach(everyClosed ? closed : Array(closed.prefix(4))) { item in
                 // Opens the tab again in its old place, with its own Back and Forward.
-                Button { model.reopen(item); close() } label: {
+                Button { if model.reopen(item) { close() } } label: {
                     SiteRow(icons: model.icons, address: item.tab.address, title: item.tab.title, detail: Self.detail(item.tab.address, item.date)) { RowSign("arrow.uturn.backward") }
                 }
                 .buttonStyle(.pressCard).accessibilityIdentifier("history.closedTab")
@@ -66,13 +66,13 @@ struct BrowserHistoryPanel: View {
 
     private func row(_ entry: HistoryEntry) -> some View {
         let url = URL(string: entry.address)
-        return Button { if let url { model.loadPage(url); close() } } label: {
+        return Button { if let url, model.loadPage(url) { close() } } label: {
             SiteRow(icons: model.icons, address: entry.address, title: entry.title, detail: Self.detail(entry.address, entry.date))
         }
         .buttonStyle(.pressCard)
         .contextMenu {
             if let url {
-                Button("Open in New Tab", systemImage: "plus.square") { model.openInNewTab(url, background: false); close() }
+                Button("Open in New Tab", systemImage: "plus.square") { if model.openInNewTab(url, background: false) { close() } }
                 Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = url }
                 Button("Add to Reading List", systemImage: "eyeglasses") { model.addToReadingList(url, title: entry.title) }
                 if !model.incognito { Button("Add Bookmark", systemImage: "bookmark") { model.addBookmark(title: entry.title, address: entry.address, in: nil) } }

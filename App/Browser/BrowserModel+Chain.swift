@@ -159,10 +159,11 @@ extension BrowserModel {
 
     func reopenTab() { if let last = recentlyClosed[selectedSession]?.last { reopen(last) } }
 
-    func reopen(_ closed: ClosedTab) {
-        guard restore(closed, at: closed.index) else { return }
+    @discardableResult func reopen(_ closed: ClosedTab) -> Bool {
+        guard restore(closed, at: closed.index) else { return false }
         for (id, forward) in forwardTabs where forward.closed.id == closed.id { forwardTabs[id] = nil }
         selectTab(closed.id)
+        return true
     }
 
     /// Brings back every tab that was closed together.

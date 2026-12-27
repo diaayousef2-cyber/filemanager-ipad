@@ -199,6 +199,28 @@ import XCTest
         XCTAssertEqual(restored.preferences, browser.preferences)
     }
 
+    func testHistoryOpenReportsAdmissionAndKeepsClosedEntryUntilItCanReopen() throws {
+        let (browser, root) = try makeBrowser()
+        defer { browser.tearDown(); try? FileManager.default.removeItem(at: root) }
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:8765/browser-controls/first"))
+        browser.newTab(url: url)
+        browser.closeTab(browser.selectedTab)
+        let closed = try XCTUnwrap(browser.recentlyClosedTabs.first)
+        for _ in 1..<BrowserModel.tabLimit { browser.newTab(background: true) }
+        let selected = browser.selectedTab
+        XCTAssertFalse(browser.openInNewTab(url, background: false))
+        XCTAssertFalse(browser.reopen(closed))
+        XCTAssertEqual(browser.selectedTab, selected)
+        XCTAssertTrue(browser.recentlyClosedTabs.contains { $0.event == closed.event })
+        browser.closeTab(try XCTUnwrap(browser.tabs.last).id)
+        XCTAssertTrue(browser.reopen(closed))
+        XCTAssertEqual(browser.selectedTab, closed.id)
+        XCTAssertFalse(browser.reopen(closed), "A consumed history row must not signal a new navigation.")
+        browser.closeTab(closed.id)
+        XCTAssertTrue(browser.openInNewTab(url, background: false))
+        XCTAssertEqual(browser.activeTab.address, url.absoluteString)
+    }
+
     func testRecentlyClosedCannotCrossProfilesOrResurrectAfterAHistoryClear() throws {
         let (browser, root) = try makeBrowser()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -118,7 +118,7 @@ struct ReadingListPanel: View {
     @ViewBuilder private func actions(_ entry: ReadingEntry) -> some View {
         if entry.saved { Button("Read", systemImage: "eyeglasses") { open(entry) } }
         if let url = URL(string: entry.address) {
-            Button("Open the Website", systemImage: "globe") { model.openInNewTab(url, background: false); close() }
+            Button("Open the Website", systemImage: "globe") { if model.openInNewTab(url, background: false) { close() } }
             ShareLink(item: url) { Label("Share Page", systemImage: "square.and.arrow.up") }
             Button("Copy Link", systemImage: "link") { UIPasteboard.general.url = url }
         }

@@ -19,8 +19,9 @@ extension BrowserModel {
     }
 
     /// Adds a tab, after `sibling` and the tabs already opened from the same page.
-    func insertTab(_ tab: BrowserTab, after sibling: UUID? = nil, select: Bool = true) {
-        guard hasRoom else { error = "This session has reached its \(Self.tabLimit)-tab limit."; return }
+    @discardableResult func insertTab(_ tab: BrowserTab, after sibling: UUID? = nil, select: Bool = true) -> Bool {
+        guard browsingAvailable else { return false }
+        guard hasRoom else { error = "This session has reached its \(Self.tabLimit)-tab limit."; return false }
         var offset = sibling.flatMap { id in tabs.firstIndex(where: { $0.id == id }).map { $0 + 1 } } ?? tabs.endIndex
         // From a pinned tab: behind the circles, after what it opened before.
         if !tab.isPinned { offset = max(offset, pinnedTabs.count) }
@@ -31,6 +32,7 @@ extension BrowserModel {
         }
         put(tab, at: offset)
         if select { selectTab(tab.id) }
+        return true
     }
 
     func notePopupAttribution(_ id: UUID, source: URL?, initial: URL) {
