@@ -14,6 +14,46 @@ final class ProviderImportTests: XCTestCase {
         return url
     }
 
+    #if canImport(Darwin)
+    func testBothPrivateImportPathsReadCurrentDatesFromRetainedProviderURLs() async throws {
+        let fm = FileManager.default, base = try directory()
+        defer { try? fm.removeItem(at: base) }
+        let provider = base.appendingPathComponent("Provider")
+        try fm.createDirectory(at: provider, withIntermediateDirectories: false)
+        let names = ["Memory.bin", "File.bin"], keys: Set<URLResourceKey> = [.creationDateKey, .contentModificationDateKey]
+        for name in names { try Data([0]).write(to: provider.appendingPathComponent(name)) }
+        let selected = try fm.contentsOfDirectory(at: provider, includingPropertiesForKeys: Array(keys))
+        let created = Date(timeIntervalSince1970: 1_600_000_000), modified = created.addingTimeInterval(3_600)
+        let bytes = Data([1, 2, 3]); var sources: [VaultImportSource] = []
+        for name in names {
+            let retained = try XCTUnwrap(selected.first { $0.lastPathComponent == name })
+            let cached = try retained.resourceValues(forKeys: keys)
+            XCTAssertNotEqual(try XCTUnwrap(cached.creationDate), created)
+            XCTAssertNotEqual(try XCTUnwrap(cached.contentModificationDate), modified)
+            // The provider edits via a different URL; the picker's prefetched URL stays alive.
+            let current = provider.appendingPathComponent(name)
+            try bytes.write(to: current)
+            try fm.setAttributes([.creationDate: created, .modificationDate: modified], ofItemAtPath: current.path)
+            if name == "Memory.bin" {
+                sources.append(try XCTUnwrap(VaultImportSource.capturingSmallFile(retained, named: name)))
+            } else { sources.append(.file(retained)) }
+        }
+        let vault = VaultStore(root: base.appendingPathComponent("Vault"), keys: MemoryDeviceKeyStore())
+        try await vault.setup(passcode: "2468")
+        let token = try await vault.metadataSession()
+        let result = try await vault.importSources(sources, parent: nil, session: token)
+        XCTAssertTrue(result.failures.isEmpty); XCTAssertEqual(result.items.map(\.name), names)
+        for item in result.items {
+            XCTAssertEqual(try XCTUnwrap(item.created), created, item.name)
+            XCTAssertEqual(item.modified, modified, item.name)
+            let reader = try await vault.reader(for: item.id, session: token)
+            XCTAssertEqual(try reader.all(limit: bytes.count), bytes, item.name)
+            await vault.release(reader)
+        }
+        await vault.lock()
+    }
+    #endif
+
     func testMixedProviderSnapshotsSurviveProviderRemovalKeepDatesAndReportOnlyPublishedRoots() async throws {
         let base = try directory(); defer { try? FileManager.default.removeItem(at: base) }
         let provider = base.appendingPathComponent("Cloud export.png"), local = base.appendingPathComponent("ordinary.jpg")

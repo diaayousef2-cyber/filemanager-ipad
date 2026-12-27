@@ -119,7 +119,7 @@ extension VaultStore {
         case .file(let url):
             let scoped = FileSystemSupport.beginAccess(url)
             defer { if scoped { FileSystemSupport.endAccess(url) } }
-            let values = try? url.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+            let values = try? url.freshResourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
             try CryptoReader.write(from: url, to: destination, master: master, id: id)
             guard let size = CryptoReader.plainSize(ofEncrypted: try FileSystemSupport.Stamp(destination).length) else { throw FMError.invalidData }
             return Encrypted(size: Int64(size), modified: finite(values?.contentModificationDate), created: finite(values?.creationDate))

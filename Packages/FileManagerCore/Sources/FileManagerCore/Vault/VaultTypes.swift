@@ -80,7 +80,7 @@ public struct VaultImportSource: Sendable {
             guard try FileSystemSupport.Stamp(url) == original, original.describes(handle) else { throw FMError.conflict }
         }
         try verify()
-        let created = (try? url.resourceValues(forKeys: [.creationDateKey]))?.creationDate
+        let created = (try? url.freshResourceValues(forKeys: [.creationDateKey]))?.creationDate
         let data = try BoundedIO.readUpTo(handle, count: Int(original.length) + 1)
         guard data.count == Int(original.length) else { throw FMError.conflict }
         try verify()
