@@ -5,7 +5,7 @@ import FileManagerCore
 @testable import FileManager
 
 /// A real scratch library and its production BrowserModel → DownloadCenter wiring, not an extractor mock.
-@MainActor private final class NativeDownloadBench {
+@MainActor final class NativeDownloadBench {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let model: AppModel
     let prior = DownloadSettings.load()
@@ -15,6 +15,13 @@ import FileManagerCore
     init() {
         model = AppModel.testing(root)
         center.change { $0 = DownloadSettings(); $0.askBefore = false; $0.organizeByKind = false; $0.retries = false }
+    }
+    static func requireLive() async throws {
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:8765/native-interop/live-enabled")!)
+        request.timeoutInterval = 3; request.cachePolicy = .reloadIgnoringLocalCacheData
+        let session = URLSession(configuration: .ephemeral); defer { session.invalidateAndCancel() }
+        let reply = try? await session.data(for: request)
+        try XCTSkipUnless(reply?.0 == Data("1".utf8), "Live publisher checks require explicitly selecting this class on the GitHub bench")
     }
     func close() {
         browser.suspend()
@@ -34,7 +41,7 @@ import FileManagerCore
         XCTFail("No requested media from \(page.host ?? "") at \(page.path); saw \(links.map { $0.url.lastPathComponent })")
         return links
     }
-    func output(limit: Int, timeout: TimeInterval = 55) async throws -> (URL, Data) {
+    func outputURL(limit: Int, timeout: TimeInterval = 55) async throws -> URL {
         try await center.settle(timeout: timeout)
         let item = try XCTUnwrap(center.items.first)
         XCTAssertEqual(item.state, .completed, "Downloader state: \(item.state), detail: \(item.detail ?? "-")")
@@ -45,7 +52,11 @@ import FileManagerCore
             XCTFail("Expected 1...\(limit) published bytes; got \(size)")
             throw CocoaError(.fileReadCorruptFile)
         }
-        return (out, try Data(contentsOf: out))
+        return out
+    }
+    func output(limit: Int, timeout: TimeInterval = 55) async throws -> (URL, Data) {
+        let url = try await outputURL(limit: limit, timeout: timeout)
+        return (url, try Data(contentsOf: url))
     }
 }
 
@@ -102,13 +113,6 @@ import FileManagerCore
 
 /// On the reserved Mac: 'units FileManagerTests/NativeDownloadLiveTests'. A normal suite does not use the internet.
 @MainActor final class NativeDownloadLiveTests: XCTestCase {
-    private func requireLive() async throws {
-        var request = URLRequest(url: URL(string: "http://127.0.0.1:8765/native-interop/live-enabled")!)
-        request.timeoutInterval = 3; request.cachePolicy = .reloadIgnoringLocalCacheData
-        let session = URLSession(configuration: .ephemeral); defer { session.invalidateAndCancel() }
-        let reply = try? await session.data(for: request)
-        try XCTSkipUnless(reply?.0 == Data("1".utf8), "Live publisher checks require explicitly selecting this class on the GitHub bench")
-    }
     private func hashBlob(_ data: Data) -> String {
         // Compare to GitHub's independently published git-blob identity, not a checksum of a second download.
         var hash = Insecure.SHA1(); hash.update(data: Data("blob \(data.count)\0".utf8)); hash.update(data: data)
@@ -118,7 +122,7 @@ import FileManagerCore
         print("Native download | \(label) | \(output.0.lastPathComponent) | \(output.1.count) bytes | SHA256 \(SHA256.hash(data: output.1).map { String(format: "%02x", $0) }.joined())")
     }
     func testMDNFlowerVideoFromActualHTMLSourcePicker() async throws {
-        try await requireLive()
+        try await NativeDownloadBench.requireLive()
         let bench = NativeDownloadBench(); defer { bench.close() }
         let page = URL(string: "https://interactive-examples.mdn.mozilla.net/pages/tabbed/video.html")!
         let files = try await bench.discover(page, timeout: 45) { $0.contains { $0.url.lastPathComponent == "flower.webm" } }
@@ -130,7 +134,7 @@ import FileManagerCore
         XCTAssertEqual(hashBlob(out.1), "5b8edf7d8384c057dfb13627073288cebfb54d74")
     }
     func testWPTTinySyntheticMovieFromPastedURL() async throws {
-        try await requireLive()
+        try await NativeDownloadBench.requireLive()
         let bench = NativeDownloadBench(); defer { bench.close() }
         bench.browser.downloadLink("https://wpt.live/media/2x2-green.mp4", mediaOnly: true)
         let out = try await bench.output(limit: 20_000)
@@ -139,7 +143,7 @@ import FileManagerCore
         XCTAssertEqual(hashBlob(out.1), "157361c2ddc97fc1179006ab1dfa9639fe14950f")
     }
     func testNASALunarRoverFromWikimediaFileDescription() async throws {
-        try await requireLive()
+        try await NativeDownloadBench.requireLive()
         let bench = NativeDownloadBench(); defer { bench.close() }
         let page = URL(string: "https://commons.wikimedia.org/wiki/File:Apollo16GrandPrix.webm")!
         func original(_ link: MediaLink) -> Bool {

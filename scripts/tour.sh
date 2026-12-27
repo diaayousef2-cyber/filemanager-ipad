@@ -52,7 +52,7 @@ fixture() {
   local out=$1 pid attempt
   # External publisher tests are opt-in: select their class explicitly, never contact sites in the ordinary suite.
   local live=0
-  grep -Eq '(^|,)FileManagerTests/NativeDownloadLiveTests(,|$)' scripts/tour-scope.txt && live=1
+  grep -Eq '(^|,)FileManagerTests/NativeDownload(Adaptive)?LiveTests(,|$)' scripts/tour-scope.txt && live=1
   FM_NATIVE_DOWNLOAD_LIVE="$live" python3 Tests/Fixtures/server.py --port 8765 --bind 127.0.0.1 --directory Tests/Fixtures > "$out/fixture.log" 2>&1 &
   pid=$!; helpers+=("$pid")
   for attempt in $(seq 1 15); do
