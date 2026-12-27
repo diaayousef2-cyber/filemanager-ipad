@@ -59,8 +59,15 @@ extension DownloadCenter {
     /// Several playlists can lie on a page (the parts of one, an advertisement): the one with the most to choose
     /// from, and not much shorter than the page says its video is.
     private func bestStream(_ found: PageFindings, record: DownloadRecord, cookies: [HTTPCookie]) async -> PageMediaItem? {
+        let candidates: [PageMediaItem]
+        if !record.canUse(.file) {
+            // An expired adaptive job already owns stream pieces. The best NEW playlist on its
+            // page may now be an ad. Identify the retained object before probing or ranking.
+            guard let same = found.match(record.source, stream: true, hasSavedBytes: true) else { return nil }
+            candidates = [same]
+        } else { candidates = found.streams }
         var best: (item: PageMediaItem, rank: (Int, Int, Double))?
-        for item in found.streams.prefix(6) {
+        for item in candidates.prefix(6) {
             let http = TransferHTTP(identity: .init(cookies: cookies, context: DownloadContext(page: item.page ?? record.lookup, userAgent: record.userAgent ?? item.userAgent), player: true),
                                     connections: 2, cellular: settings.cellular)
             defer { http.close() }

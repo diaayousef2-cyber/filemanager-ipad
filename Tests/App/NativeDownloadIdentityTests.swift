@@ -50,4 +50,26 @@ import FileManagerCore
         try await center.findOnPage(&record, id: id, cookies: [])
         XCTAssertEqual(record.source, renewed); XCTAssertEqual(record.file?.url, renewed); XCTAssertEqual(record.file?.saved, 12)
     }
+
+    func testExpiredPartialStreamFindsItsOwnRenewedPlaylistInsteadOfAnEarlierEqualRankedOne() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let center = DownloadCenter.testing(root)
+        let base = "http://127.0.0.1:8765/Streams/clear/index.m3u8?"
+        let old = URL(string: base + "asset=film&token=old")!, wrong = URL(string: base + "asset=ad&token=new")!
+        let renewed = URL(string: base + "asset=film&token=new")!
+        var record = DownloadRecord(id: UUID(), source: old, kind: .stream, name: "movie")
+        record.lookup = URL(string: "http://127.0.0.1:8765/native-interop/players")!
+        record.stream = StreamProgress(tracks: 1); record.stream?.tracks[0].appended = 1
+        let id = record.id
+        center.pageReader = { _ in var found = PageFindings(); found.media = [PageMediaItem(url: wrong, kind: .hls)]; return found }
+        do { try await center.findOnPage(&record, id: id, cookies: []); XCTFail("A different query-selected stream cannot take over a retained segment") }
+        catch let error as FileChanged { XCTAssertTrue(error.relinked) }
+        XCTAssertEqual(record.source, old); XCTAssertEqual(record.stream?.tracks.first?.appended, 1)
+        // Both candidates point at the same local clear fixture behind different query IDs;
+        // both would have the same rank and pass format/shape inspection.
+        center.pageReader = { _ in var found = PageFindings(); found.media = [PageMediaItem(url: wrong, kind: .hls), PageMediaItem(url: renewed, kind: .hls)]; return found }
+        try await center.findOnPage(&record, id: id, cookies: [])
+        XCTAssertEqual(record.source, renewed); XCTAssertEqual(record.stream?.tracks.first?.appended, 1)
+    }
 }
