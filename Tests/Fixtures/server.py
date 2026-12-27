@@ -3,6 +3,7 @@ import argparse
 import gzip
 import hashlib
 import socket
+import struct
 import time
 from datetime import datetime, timedelta, timezone
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -25,6 +26,8 @@ class Handler(SimpleHTTPRequestHandler):
     def fixture(self, head):
         address = urlsplit(self.path)
         path = address.path
+        if path.startswith("/native-long/"):
+            return self.native_long(path.removeprefix("/native-long/"), address.query, head)
         if path.startswith("/native-interop/"):
             # Ordinary publisher declarations. Payload is our committed, synthetic video-only VP9 fixture.
             kind = path.removeprefix("/native-interop/")
@@ -111,6 +114,73 @@ class Handler(SimpleHTTPRequestHandler):
         elif path == "/hls/audio.aac": body, mime = b'fictional audio bytes for HTTP graph test', "audio/aac"
         else: self.send_error(404); return True
         return self.send_fixture(body, mime, head)
+
+    def native_long(self, name, query, head):
+        """A real >32 MiB silent AVC movie without a checked-in large binary or an encoder dependency.
+        Repeat the shipped independently decodable, two-second testsrc2 fragment with continuous
+        decode time and sequence numbers. Only its small template is held in memory per request."""
+        base = Path(self.directory) / "Streams/a10/dash"
+        repeats, ticks = 1050, 30720  # 60 frames at 30 fps; track timescale 15360.
+        if name == "publisher":
+            return self.send_fixture(b'<!doctype html><title>Test bars</title><video preload="none"><source src="/native-long/renewed.m3u8?token=fresh" type="application/vnd.apple.mpegurl"></video>', "text/html", head)
+        if name == "renewed.m3u8":
+            if parse_qs(query).get("token") != ["fresh"]:
+                return self.send_fixture(b"removed", "text/plain", head, status=404, allow_ranges=False)
+            return self.send_fixture(b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n/Streams/a10/h264ts/s000.ts\n#EXT-X-ENDLIST\n", "application/vnd.apple.mpegurl", head)
+        if name == "movie.mpd":
+            body = f'''<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT{2*repeats}S" minBufferTime="PT2S"><Period><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="bars" bandwidth="150000" codecs="avc1.64000c" width="160" height="90"><BaseURL>unknown-total.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>'''
+            return self.send_fixture(body.encode(), "application/dash+xml", head)
+        if name not in ("movie.m3u8", "known.mp4", "unknown-total.mp4"):
+            self.send_error(404); return True
+        init = (base / "init-0.m4s").read_bytes()
+        source = (base / "seg-0-001.m4s").read_bytes()
+        # The supplied fixture starts with styp+sidx. Its moof uses default-base-is-moof.
+        fragment = bytearray(source[source.index(b"moof") - 4:])
+        seq, clock = fragment.index(b"mfhd") + 8, fragment.index(b"tfdt") + 8
+        span = len(fragment)
+        # One top-level index makes even the untouched direct fMP4 independently seekable.
+        sidx = struct.pack(">I4sIIIIIHH", 32 + 12*repeats, b"sidx", 0, 1, 15360, 0, 0, 0, repeats)
+        opening = init + sidx + struct.pack(">III", span, ticks, 0x90000000) * repeats
+        total = len(opening) + repeats * span
+        if name == "movie.m3u8":
+            # Two ordinary fMP4 HLS byteranges, each >16 MiB (the reorder budget per piece).
+            batch = repeats // 2
+            lines = ["#EXTM3U", "#EXT-X-VERSION:7", f"#EXT-X-TARGETDURATION:{2*batch}",
+                     f'#EXT-X-MAP:URI="known.mp4",BYTERANGE="{len(init)}@0"']
+            for i in range(0, repeats, batch):
+                lines += [f"#EXTINF:{2*batch},", f"#EXT-X-BYTERANGE:{span*batch}@{len(opening)+i*span}", "known.mp4"]
+            return self.send_fixture(("\n".join(lines) + "\n#EXT-X-ENDLIST\n").encode(), "application/vnd.apple.mpegurl", head)
+        start, end = 0, total
+        region = self.headers.get("Range")
+        if region:
+            first, sep, last = region.removeprefix("bytes=").partition("-")
+            if not region.startswith("bytes=") or not sep or not first.isdecimal() or (last and not last.isdecimal()):
+                self.send_error(416); return True
+            start = int(first); end = min(total, int(last) + 1) if last else total
+            if not 0 <= start < end <= total:
+                self.send_error(416); return True
+        self.send_response(206 if region else 200)
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Content-Length", str(end-start))
+        self.send_header("ETag", '"native-bars-v1"')
+        self.send_header("Accept-Ranges", "bytes")
+        if region:
+            denominator = "*" if name == "unknown-total.mp4" else str(total)
+            self.send_header("Content-Range", f"bytes {start}-{end-1}/{denominator}")
+        self.end_headers()
+        if head: return True
+        try:
+            if start < len(opening):
+                self.wfile.write(opening[start:min(end,len(opening))])
+            start = max(start, len(opening))
+            while start < end:
+                i, at = divmod(start-len(opening), span)
+                struct.pack_into(">I", fragment, seq, i+1)
+                struct.pack_into(">Q", fragment, clock, i*ticks)
+                n = min(end-start, span-at)
+                self.wfile.write(memoryview(fragment)[at:at+n]); start += n
+        except (BrokenPipeError, ConnectionResetError): pass
+        return True
 
     def browser_media(self, path, query, head):
         name = path.removeprefix("/browser-media/")
