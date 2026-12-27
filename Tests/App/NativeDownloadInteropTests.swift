@@ -1,4 +1,5 @@
 import CryptoKit
+import UIKit
 import WebKit
 import XCTest
 import FileManagerCore
@@ -8,6 +9,7 @@ import FileManagerCore
 @MainActor final class NativeDownloadBench {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let model: AppModel
+    private var window: UIWindow?
     let prior = DownloadSettings.load()
     var browser: BrowserModel { model.browser }
     var center: DownloadCenter { model.downloads }
@@ -15,6 +17,16 @@ import FileManagerCore
     init() {
         model = AppModel.testing(root)
         center.change { $0 = DownloadSettings(); $0.askBefore = false; $0.organizeByKind = false; $0.retries = false }
+        // Real browsing happens in a foreground scene. A detached WKWebView can legitimately pause
+        // DOM scanning/timers; do not turn that simulator harness artifact into a site failure.
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else {
+            XCTFail("No simulator UIWindowScene to host the web view"); return
+        }
+        let window = UIWindow(windowScene: scene), controller = UIViewController()
+        controller.view = browser.currentView
+        window.rootViewController = controller; window.isHidden = false
+        self.window = window
+        browser.visitWindow = { [weak window] in window }
     }
     static func requireLive() async throws {
         var request = URLRequest(url: URL(string: "http://127.0.0.1:8765/native-interop/live-enabled")!)
@@ -25,6 +37,8 @@ import FileManagerCore
     }
     func close() {
         browser.suspend()
+        window?.isHidden = true
+        center.suspend()
         prior.save()
         try? FileManager.default.removeItem(at: root)
     }
