@@ -90,10 +90,10 @@
   };
   /** The links of a page. Of very many the first and the last: that is where the page numbers stand. */
   const linksOf = doc => {
-    const all = doc.querySelectorAll('a[href]');
-    if (all.length <= 4000) return all;
-    const some = [];
-    for (let at = 0; at < all.length; at++) if (at < 2000 || at >= all.length - 2000) some.push(all[at]);
+    const all = doc.querySelectorAll('a[href]'), count = all.length;
+    if (count <= 4000) return all;
+    const some = new Array(4000), tail = count - 2000;
+    for (let at = 0; at < 2000; at++) { some[at] = all[at]; some[2000 + at] = all[tail + at]; }
     return some;
   };
   /** What the links of a page are read from: its <base>, if it has one, else its address. */
