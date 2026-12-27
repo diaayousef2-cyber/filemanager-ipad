@@ -1,0 +1,23 @@
+name: Audit 4 pagination fixture
+on:
+  push:
+    branches: ['bench/audit4-pagination']
+permissions:
+  contents: read
+jobs:
+  pagination:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install repository test dependency
+        run: |
+          mkdir -p .tools/node-shield
+          cd .tools/node-shield
+          printf '{"private":true}\n' > package.json
+          npm install --no-audit --no-fund jsdom@26
+      - name: Existing pagination fuzz fixture
+        run: node Tests/Browser/pagination-fuzz.mjs 0x5eed2026 300
