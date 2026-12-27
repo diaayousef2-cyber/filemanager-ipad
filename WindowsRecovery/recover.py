@@ -1091,7 +1091,8 @@ class _ReadingPages:
         saved = [name for name, entry in self.listed.items() if entry.get("kind") and self._identity(name)]
         self.pages = [name for name in saved + sorted(self.folders - set(saved)) if name not in self.discarded]
         # Put on the list, but the page was never saved: only its address is there.
-        self.waiting = [entry for name, entry in self.listed.items() if name not in self.pages and name not in self.discarded]
+        present = set(self.pages)
+        self.waiting = [entry for name, entry in self.listed.items() if name not in present and name not in self.discarded]
 
     @staticmethod
     def _identity(name):
@@ -1130,8 +1131,9 @@ def _web_address(entry):
 def _page_name(title):
     """A title as a filename that reads well; the exact title is in the page and in the contents."""
     name = " ".join("".join(" " if ord(c) < 32 or ord(c) == 127 or c in '<>"|?*/\\:' else c for c in title).split())
-    while len(name.encode("utf-16-le")) > 240:
-        name = name[:-1]
+    # At most 120 UTF-16 units can survive. Never re-encode an entire long title
+    # once per removed character, and never keep half of a supplementary character.
+    name = name[:120].encode("utf-16-le")[:240].decode("utf-16-le", errors="ignore")
     name = name.strip(". ") or "Page"
     # Names such as CON that Windows keeps for itself.
     return "_" + name if windows_name(name.replace("%", "")).startswith("%") else name
@@ -1187,7 +1189,14 @@ def recover_reading(pages, staging, base, label, cancelled, progress):
         known = pages.entry(page)
         entry = known or {}
         address, body, error = _web_address(entry), None, None
-        title = _text(entry, "title") or urllib.parse.urlsplit(address).netloc or "Page " + page[:8]
+        title = _text(entry, "title")
+        if not title:
+            try:
+                title = urllib.parse.urlsplit(address).netloc
+            except ValueError:
+                # An unusable saved address must not prevent restoring unrelated files.
+                pass
+            title = title or "Page " + page[:8]
         try:
             body = pages.file(page, "body")
         except FileNotFoundError:

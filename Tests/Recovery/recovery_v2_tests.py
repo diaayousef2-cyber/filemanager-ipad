@@ -552,6 +552,23 @@ class ReadingListTests(BackupCase):
         self.assertTrue((output / "Second Library/Reading List/Second.html").is_file())
         self.assertEqual((output / "Trips/note.txt").read_bytes(), b"note body\n")
 
+    def test_untitled_malformed_address_and_long_title_preserve_pages_and_files(self):
+        backup, output = self.copy("reading-display-metadata")
+        long_title = "X" * 119 + "🌍" + "a" * 4096
+        pages = [page(1, "", "https://[incomplete", b"%PDF-1.4 first"),
+                 page(2, long_title, "https://example.com/second", b"%PDF-1.4 second")]
+        fx.write_reading(backup, fx.MASTER, pages)
+        recover.recover(backup, output, PASSCODE)
+        recovered = {e["id"]: e for e in self.report(output)["files"] if e.get("readingList")}
+        first, second = recovered[str(uid(201))], recovered[str(uid(202))]
+        self.assertEqual(first["address"], "https://[incomplete")
+        self.assertEqual(first["recoveredPath"], "Reading List/Page " + str(uid(201))[:8] + ".pdf")
+        self.assertEqual(second["originalName"], long_title)
+        self.assertEqual(second["recoveredPath"], "Reading List/" + "X" * 119 + ".pdf")
+        self.assertEqual((output / first["recoveredPath"]).read_bytes(), b"%PDF-1.4 first")
+        self.assertEqual((output / second["recoveredPath"]).read_bytes(), b"%PDF-1.4 second")
+        self.assertEqual((output / "Trips/note.txt").read_bytes(), b"note body\n")
+
     def test_damaged_pages_are_named_and_the_rest_is_saved(self):
         def damage(backup):
             folder = backup / "reading"
