@@ -194,8 +194,12 @@ enum StreamInspector {
             var whole = piece; whole.wholeResource = true
             guard let (probe, response) = try await metadataRange(piece.url, span: 0..<1, serverMustHonorRange: true, http: http)
             else { result.append(whole); continue }
-            guard probe.count == 1, let header = response.value(forHTTPHeaderField: "Content-Range"),
-                  let total = DownloadPolicy.resourceLength(contentRange: header),
+            guard probe.count == 1, let header = response.value(forHTTPHeaderField: "Content-Range") else { throw FMError.invalidData }
+            // A correct 206 need not know the entire representation's length. This was an
+            // optional slicing probe, not a media/index byte: discard it and stream one GET.
+            // metadataRange already checked the response, its exact interval and body length.
+            if header.lowercased() == "bytes 0-0/*" { result.append(whole); continue }
+            guard let total = DownloadPolicy.resourceLength(contentRange: header),
                   DownloadPolicy.contentRange(header, expected: 0..<1, total: total) else { throw FMError.invalidData }
             let step: Int64 = 8 * 1_048_576
             // Size cannot distinguish two versions. Only a validator can tie independent

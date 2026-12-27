@@ -174,8 +174,14 @@ extension DownloadCenter {
         defer { if record.source != before, record.asked == nil { record.asked = before } }
         if record.kind == .stream {
             // Its page may name the stream's new address; the pieces are compared before they are used again.
-            guard record.extraction == nil, record.capture == nil, record.plan != nil, record.partial != true, renewedFiles.insert(id).inserted else { return false }
-            if let fresh = try? await http.refreshManifestAddress(record.source) { record.source = fresh; record.replan = true; return true }
+            guard record.extraction == nil, record.capture == nil, record.partial != true,
+                  (error as? HTTPStatusError)?.wantsLogin != true, renewedFiles.insert(id).inserted else { return false }
+            // Initial manifest inspection already looked for a refreshed address on refusal.
+            // A link can also expire before a plan exists: the page may now advertise its
+            // replacement. Allow that same one-shot page lookup, even with zero saved bytes.
+            if record.plan != nil, let fresh = try? await http.refreshManifestAddress(record.source) {
+                record.source = fresh; record.replan = true; return true
+            }
             try Task.checkCancellation()
             guard let found = await presentAddress(record, stream: true) else { try Task.checkCancellation(); return false }
             record.source = found.url; record.page = found.page ?? record.page; record.replan = true
