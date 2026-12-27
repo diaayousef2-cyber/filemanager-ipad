@@ -127,14 +127,19 @@ final class TransferCoreTests: XCTestCase {
 
     func testRepeatedCheckpointDoesNotRewriteAndRevocationStopsBufferedReads() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: url); try? FileManager.default.removeItem(at: url.appendingPathExtension("tail")) }
+        let tail = url.appendingPathExtension("tail")
+        defer { try? FileManager.default.removeItem(at: url); try? FileManager.default.removeItem(at: tail) }
         let spool = try SealedSpool(url: url, key: SymmetricKey(size: .bits256), identity: UUID())
         try spool.append(Data(repeating: 91, count: 3 * SealedSpool.block + 77))
         let first = try spool.commit()
-        let before = try Data(contentsOf: url)
+        // The acknowledged checkpoint is the tail, not the full-slot file.
+        let before = try FileSystemSupport.Stamp(url), tailBefore = try FileSystemSupport.Stamp(tail)
+        let checkpoint = try Data(contentsOf: tail)
         let reader = try spool.reader()
         XCTAssertEqual(try spool.commit(), first)
-        XCTAssertEqual(try Data(contentsOf: url), before)
+        XCTAssertEqual(try FileSystemSupport.Stamp(url), before)
+        XCTAssertEqual(try FileSystemSupport.Stamp(tail), tailBefore)
+        XCTAssertEqual(try Data(contentsOf: tail), checkpoint)
         XCTAssertEqual(try reader.read(1), Data([91]))
         spool.revoke()
         XCTAssertThrowsError(try reader.read(1))
