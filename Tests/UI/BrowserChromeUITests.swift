@@ -507,9 +507,9 @@ import XCTest
             opener.isSelected && again.exists
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 12), .completed, "the original tab and its repeat link must return")
-        // UIKit and the DOM both found the correct native link in the prior failing run even
-        // when XCTest's preflight heuristic said no. Keep that discrepancy as evidence, but
-        // let the named element's real tap and the visible rule outcome decide this test.
+        // On return from the sheet XCTest can report no semantic hit point for this WebKit
+        // link even though its accessibility frame is correct. Record that separately;
+        // a working finger tap does not demonstrate that accessibility activation works.
         if !again.isHittable {
             let after = observation()
             let hit = XCTAttachment(string: "Before: \(beforeLeaving). After: \(after)")
@@ -518,9 +518,21 @@ import XCTest
             tree.name = "Returned popup opener accessibility"; tree.lifetime = .keepAlways; add(tree)
             attach("Returned popup opener before real tap", app: app)
         }
+        let window = app.windows.firstMatch
+        let page = app.webViews.containing(.link, identifier: "Try redirected fixture again").firstMatch
+        let frame = again.frame
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        guard frame.width > 0, frame.height > 0, center.x.isFinite, center.y.isFinite,
+              window.exists, page.exists, window.frame.contains(center), page.frame.contains(center) else {
+            return XCTFail("The repeat link has no visible tap target on the selected page: \(frame)")
+        }
+        let banner = app.buttons["shield.banner.open"]
+        XCTAssertFalse(banner.exists, "a pre-existing banner cannot prove a new popup was blocked")
         let before = windows.count
-        again.tap()
-        XCTAssertTrue(app.buttons["shield.banner.open"].waitForExistence(timeout: 6),
+        // Send one ordinary screen touch at the named link, not a JS click or a model action.
+        window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: center.x - window.frame.minX, dy: center.y - window.frame.minY)).tap()
+        XCTAssertTrue(banner.waitForExistence(timeout: 6),
                       "the saved rule rejects the first address even with a different query")
         XCTAssertEqual(windows.count, before, "a denied popup must not create another tab")
     }
