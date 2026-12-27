@@ -1,0 +1,39 @@
+name: Native ordinary green regression verification
+on:
+  push:
+    branches: ['bench/audit4-native-ordinary-green']
+permissions:
+  contents: read
+concurrency:
+  group: audit4-native-ordinary-green
+  cancel-in-progress: true
+jobs:
+  green:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: apt-get update && apt-get install -y python3 python3-pip clang curl ffmpeg
+      - name: Actual host transfer green tests
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p build
+          python3 scripts/host-swift-check.py --only downloads --part native-ordinary --jobs 1 --part-timeout 120 2>&1 | tee build/native-ordinary-green.log
+      - name: Related existing download regression groups
+        shell: bash
+        run: |
+          set -o pipefail
+          for part in engine streams saving; do
+            python3 scripts/host-swift-check.py --only downloads --part "$part" --jobs 1 --part-timeout 300 2>&1 | tee "build/download-$part.log" || exit $?
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-ordinary-green-logs
+          path: |
+            build/native-ordinary-green.log
+            build/download-*.log
+          if-no-files-found: warn
