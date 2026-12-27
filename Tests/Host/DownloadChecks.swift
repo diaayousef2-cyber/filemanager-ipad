@@ -110,6 +110,10 @@ final class Box<Value>: @unchecked Sendable {
         for part in parts where wanted.isEmpty || part.name == wanted {
             do { try await part.run(seed, cases) } catch { expect(false, "\(part.name): \(error)") }
         }
+        guard checks > 0 else {
+            print("DOWNLOAD_CHECKS not run: no checks matched the selected part or FM_SECTION")
+            exit(2)
+        }
         print("DOWNLOAD_CHECKS \(failures == 0 ? "passed" : "FAILED") checks=\(checks) failures=\(failures)")
         exit(failures == 0 ? 0 : 1)
     }
