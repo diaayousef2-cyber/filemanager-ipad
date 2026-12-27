@@ -4,6 +4,31 @@ import XCTest
 /// Filter-list compiler, WebKit regex subset and pop-up policy. The seeded fuzz and the bundled-list
 /// corpus run in Tests/Host/ShieldChecks.swift; these pin the behavior the app relies on.
 final class ShieldTests: XCTestCase {
+    func testOverlappingNetworkRulesSurviveEachCategorySelection() throws {
+        let filters = """
+        ||ordinary-overlap.example^
+        ||ordinary-overlap.example^
+        ||priority-overlap.example^$important
+        ||priority-overlap.example^$important
+        @@||allowed-overlap.example^
+        """
+        let sources = ShieldListGroup.allCases.map { ShieldFilterSource(id: $0.rawValue, text: filters, group: $0) }
+        for order in [sources, Array(sources.reversed())] {
+            let compiled = ShieldFilterCompiler.compile(order)
+            for group in ShieldListGroup.allCases {
+                let chunks = try compiled.checkedContentRuleChunks(kinds: [.network(group)])
+                XCTAssertEqual(chunks.map(\.kind), [.network(group)])
+                let rules = try XCTUnwrap(chunks.first?.rules)
+                XCTAssertEqual(rules.filter { $0.contains("ordinary-overlap") }.count, 1)
+                XCTAssertEqual(rules.filter { $0.contains("priority-overlap") }.count, 1)
+                XCTAssertEqual(rules.filter { $0.contains("allowed-overlap") }.count, 1)
+                let exception = try XCTUnwrap(rules.firstIndex { $0.contains("allowed-overlap") })
+                let priority = try XCTUnwrap(rules.firstIndex { $0.contains("priority-overlap") })
+                XCTAssertGreaterThan(priority, exception)
+            }
+        }
+    }
+
     func testFiniteRegexBoundsNeverBecomeOpenEnded() throws {
         for low in 0...18 {
             for high in 0...82 {

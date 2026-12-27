@@ -9,7 +9,10 @@ extension ShieldFilterCompiler {
         var trusted = true
         var result = ShieldRuleSet()
         var badfilters = Set<String>()
-        var emittedBlock = Set<String>(), emittedException = Set<String>(), emittedImportant = Set<String>()
+        // Tabs install categories independently. A duplicate in a different category must survive;
+        // exceptions, on the other hand, are deliberately shared by every network chunk.
+        var emittedBlock: [ShieldListGroup: Set<String>] = [:], emittedImportant: [ShieldListGroup: Set<String>] = [:]
+        var emittedException = Set<String>()
         // Cosmetic collection, emitted at the end once every exception is known.
         var genericSelectors: [String] = []
         var genericSelectorSet = Set<String>()
@@ -393,8 +396,8 @@ extension ShieldFilterCompiler {
             for trigger in triggers(settings, filters: filters, plainHost: pattern?.plainHost != nil, exception: false) {
                 let rule = trigger + ",\"action\":{\"type\":\"block\"}}"
                 if settings.important {
-                    if emittedImportant.insert(rule).inserted { result.importantGroups[group, default: []].append(rule) }
-                } else if emittedBlock.insert(rule).inserted { result.blockGroups[group, default: []].append(rule) }
+                    if emittedImportant[group, default: []].insert(rule).inserted { result.importantGroups[group, default: []].append(rule) }
+                } else if emittedBlock[group, default: []].insert(rule).inserted { result.blockGroups[group, default: []].append(rule) }
             }
         }
 

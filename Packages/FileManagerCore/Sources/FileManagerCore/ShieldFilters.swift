@@ -4,7 +4,7 @@ import Foundation
 /// Unsupported syntax is counted and skipped; nothing from a list is ever executed as code.
 public enum ShieldFilterCompiler {
     // Compiled WebKit lists must not be reused once what is compiled changes.
-    public static let version = 8
+    public static let version = 9
 
     public struct Options: Sendable {
         /// Build WebKit JSON (skip when the compiled lists are already cached and only page data is needed).
