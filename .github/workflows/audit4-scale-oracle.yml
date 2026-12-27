@@ -1,0 +1,15 @@
+name: Audit4 scale fixture acceptance
+on:
+  push:
+    branches: ['bench/audit4-scale-oracle']
+permissions:
+  contents: read
+jobs:
+  scale:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y python3 clang
+      - run: python3 scripts/host-swift-check.py --only vault --part scale --cases 1 --jobs 3 --part-timeout 360
