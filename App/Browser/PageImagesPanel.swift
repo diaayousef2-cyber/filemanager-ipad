@@ -10,14 +10,13 @@ struct PageImagesPanel: View {
     @State private var chosen: Set<URL> = []
     @State private var largeOnly = true
     @State private var folder = true
-    @State private var source: UUID?
-    @State private var page: URL?
-    @State private var generation: UInt64 = 0
+    @State private var owner: BrowserDocumentStamp?
+    @State private var saveIssue: String?
     @StateObject private var previews = PageImagePreviews()
 
     private var current: Bool {
-        guard let source, let page else { return false }
-        return model.browsingAvailable && model.documentGeneration[source, default: 0] == generation && model.pageURL(source) == page
+        guard let owner, let page = owner.address, BrowserModel.allowed(page) else { return false }
+        return model.holds(owner, selected: true)
     }
 
     private var shown: [PageImage] { (images ?? []).filter { !largeOnly || $0.large } }
@@ -45,9 +44,11 @@ struct PageImagesPanel: View {
             .motion(Design.Motion.quick, value: chosen)
             .motion(value: largeOnly)
         }
+        .message("Couldn’t Save Images", $saveIssue)
         .task {
-            source = model.selectedTab; page = model.currentPageURL; generation = model.documentGeneration[model.selectedTab, default: 0]
-            images = await model.pageImages(tab: source)
+            guard let document = model.documentStamp(for: model.selectedTab) else { images = []; return }
+            owner = document
+            images = await model.pageImages(tab: document.tab)
         }
     }
 
@@ -61,8 +62,12 @@ struct PageImagesPanel: View {
     }
     private var saveButton: some View {
         Button {
-            guard let source, let page else { return }
-            model.downloadImages(shown.filter { chosen.contains($0.url) }, folder: folder, source: source, page: page)
+            guard let owner else { return }
+            if let reason = model.downloadImages(shown.filter { chosen.contains($0.url) }, folder: folder, owner: owner) {
+                saveIssue = reason
+                Haptics.failure()
+                return
+            }
             Haptics.success()
             showDownloads()
         } label: {
@@ -82,7 +87,7 @@ struct PageImagesPanel: View {
                 ForEach(shown) { image in
                     let selected = chosen.contains(image.url)
                     Button { Haptics.select(); if selected { chosen.remove(image.url) } else { chosen.insert(image.url) } } label: {
-                        PageImageCell(model: model, image: image, source: source, page: page, generation: generation, previews: previews)
+                        PageImageCell(model: model, image: image, source: owner?.tab, page: owner?.address, generation: owner?.generation ?? 0, previews: previews)
                             .overlay(alignment: .topTrailing) { SelectionMark(selected: selected, onPicture: true).padding(7) }
                             .overlay { RoundedRectangle.rounded().strokeBorder(Design.accent, lineWidth: selected ? 3 : 0) }
                             .scaleEffect(selected ? 0.95 : 1)

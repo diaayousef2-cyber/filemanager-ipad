@@ -81,10 +81,14 @@ extension BrowserModel {
         }
     }
 
-    /// Saves pictures through the download center; public ones may go into a folder named after the page.
-    func downloadImages(_ images: [PageImage], folder: Bool, source: UUID? = nil, page: URL? = nil) {
-        let tab = source ?? selectedTab
-        guard browsingAvailable, let downloads, let url = pageURL(tab), page == nil || page == url, let title = self.tab(tab)?.title else { return }
+    /// A refusal keeps the picker open. A partial batch opens Downloads, where the queue already lists what was left out.
+    func downloadImages(_ images: [PageImage], folder: Bool, owner: BrowserDocumentStamp) -> String? {
+        let tab = owner.tab
+        guard holds(owner, selected: true), let url = owner.address, Self.allowed(url), let title = self.tab(tab)?.title else {
+            return "The page changed. Open Images on Page again."
+        }
+        guard let downloads else { return "Downloads isn’t available." }
+        guard !images.isEmpty else { return "Choose at least one image." }
         var destination: DownloadDestination?
         if folder, !privateLibrary {
             let name = DownloadPolicy.filename(title.isEmpty ? url.host ?? "Images" : String(title.prefix(80)), mime: nil)
@@ -92,8 +96,7 @@ extension BrowserModel {
             if (try? PathPolicy.existing(path)) != nil { destination = .publicFolder(path) }
         }
         // Together: hundreds added one by one hold up the screen.
-        let session = tabLocation(tab).map { sessions[$0.0].id } ?? selectedSession
-        downloads.enqueue(images.map { DownloadRequest(url: $0.url, page: url, session: session, userAgent: userAgents[tab], destination: destination, webFallback: true, privately: privateLibrary) })
-        if let notice = downloads.notice { error = notice }
+        let ids = downloads.enqueue(images.map { DownloadRequest(url: $0.url, page: url, session: owner.profile, userAgent: userAgents[tab], destination: destination, webFallback: true, privately: privateLibrary) })
+        return ids.isEmpty ? (downloads.notice(privately: privateLibrary) ?? "No images were added to Downloads.") : nil
     }
 }
