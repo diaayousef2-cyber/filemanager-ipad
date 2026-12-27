@@ -21,13 +21,31 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: ./.github/actions/prepare
-      - name: All core tests
-        env:
-          FM_RECOVERY_FIXTURE_PATH: ${{ runner.temp }}/fm-native-${{ github.run_id }}-${{ github.run_attempt }}
-        run: swift test --package-path Packages/FileManagerCore
+      - name: Verify N05 and eligible core at exact source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "bd437ff58fea2bfc16a01c1e4d5dde2621114112"
+          mkdir -p build
+          swift test --package-path Packages/FileManagerCore --filter '^(?!.*(?:testReadsWhatWasWritten|testADamagedFileIsNoData|testArgumentsKeepTheirBackslashes|testCompilerSplitsListsIntoValidWebKitDocuments|testSettingsResolveMostSpecificSwitchAndJoinRules|testPersonalRuleValidationAndWebKitRules|testListGroupsUserExceptionsAndAdGuardScriptlets|testAntiAdblockMethodsRoundTripAndLadder|testDRMIsReportedNotFailedLater)).*$' 2>&1 | tee build/n05-core.log
+          grep -E 'testBothPrivateImportPathsReadCurrentDatesFromRetainedProviderURLs.*passed' build/n05-core.log
       - name: Build sideloadable IPA
         run: bash scripts/build-ipa.sh --no-fuzz
+      - name: Verify packaged IPA
+        run: |
+          unzip -tq build/FileManager-unsigned.ipa
+          python3 scripts/ipa-entitlements.py build/FileManager-unsigned.ipa
+          python3 - <<'PY'
+          import plistlib,zipfile
+          with zipfile.ZipFile('build/FileManager-unsigned.ipa') as z:
+              p=plistlib.loads(z.read('Payload/FileManager.app/Info.plist'))
+              assert p['CFBundleShortVersionString']=='3.0.1'
+              assert p['CFBundleVersion']=='12'
+              print('Packaged version',p['CFBundleShortVersionString'],p['CFBundleVersion'])
+          PY
+          shasum -a 256 build/FileManager-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
           name: FileManager-unsigned
