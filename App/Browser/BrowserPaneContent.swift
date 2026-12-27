@@ -17,6 +17,11 @@ struct BrowserPaneContent: View {
                 WebSurface(view: web, bars: model.bars, topInset: topInset)
                     .opacity(start || page.article != nil || page.error != nil || page.blocked != nil ? 0 : 1)
                     .accessibilityHidden(start || page.article != nil || page.error != nil || page.blocked != nil)
+                    #if DEBUG && targetEnvironment(simulator)
+                    .overlay(alignment: .leading) {
+                        if PopupFixtureHitProbe.enabled { PopupFixtureHitProbe(web: web).frame(width: 1, height: 1) }
+                    }
+                    #endif
             }
             if start {
                 BrowserStartPage(model: model, tab: tab, topInset: topInset, focusAddress: focusAddress, present: present)

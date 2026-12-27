@@ -453,10 +453,26 @@ import XCTest
 
     func testBlockingAnOpenedPopupUsesItsFirstRedirectAddressAndWebsiteScope() {
         continueAfterFailure = false
-        let app = launch("browser-controls/first")
+        let app = launch("browser-controls/first", arguments: ["--popup-return-hit-probe"])
         let windows = app.buttons.matching(identifier: "browser.tab")
         let first = app.webViews.links["Open redirected fixture"]
+        let again = app.webViews.links["Try redirected fixture again"]
+        let opener = windows.matching(NSPredicate(format: "label == %@", "First browser fixture")).firstMatch
+        let probe = app.descendants(matching: .any).matching(identifier: "browser.fixtureHitEvidence").firstMatch
+        func observation() -> String {
+            func link(_ element: XCUIElement) -> String {
+                guard element.exists else { return "absent" }
+                return "hittable=\(element.isHittable) frame=\(element.frame)"
+            }
+            let sample = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                probe.exists && (probe.value as? String)?.hasPrefix("native:") == true
+            }, object: nil)
+            _ = XCTWaiter.wait(for: [sample], timeout: 4)  // Diagnostics never satisfy a test assertion.
+            let native = probe.exists ? (probe.value as? String ?? "no value") : "not exposed"
+            return "openerSelected=\(opener.exists && opener.isSelected); first={\(link(first))}; second={\(link(again))}; \(native)"
+        }
         XCTAssertTrue(first.waitForExistence(timeout: 25))
+        let beforeLeaving = observation()
         first.tap()
         let landing = windows.matching(NSPredicate(format: "label == %@", "Ad landing")).firstMatch
         XCTAssertTrue(landing.waitForExistence(timeout: 15), "the real link opened, then followed both server redirects")
@@ -486,13 +502,19 @@ import XCTest
         done.tap()
         XCTAssertTrue(done.waitForNonExistence(timeout: 6), "the rule manager has dismissed before changing tabs")
 
-        let opener = windows.matching(NSPredicate(format: "label == %@", "First browser fixture")).firstMatch
         opener.tap()
-        let again = app.webViews.links["Try redirected fixture again"]
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             opener.isSelected && again.exists && again.isHittable
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 12), .completed, "the selected opener's web link is interactable after returning")
+        let result = XCTWaiter.wait(for: [ready], timeout: 12)
+        if result != .completed {
+            let after = observation()
+            let tree = XCTAttachment(string: app.debugDescription)
+            tree.name = "Returned popup opener accessibility"; tree.lifetime = .keepAlways; add(tree)
+            attach("Returned popup opener", app: app)
+            XCTFail("The selected opener must accept the real link tap. Before: \(beforeLeaving). After: \(after)")
+            return
+        }
         let before = windows.count
         again.tap()
         XCTAssertTrue(app.buttons["shield.banner.open"].waitForExistence(timeout: 6),
@@ -550,9 +572,9 @@ import XCTest
         XCTAssertTrue(app.buttons["Edit or Move…"].waitForExistence(timeout: 5), "the menu remains available without competing with the row's lift")
     }
 
-    private func launch(_ path: String) -> XCUIApplication {
+    private func launch(_ path: String, arguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["--browser-ui-fixture"]
+        app.launchArguments = ["--browser-ui-fixture"] + arguments
         app.launchEnvironment["FM_BROWSER_URL"] = "http://127.0.0.1:8765/" + path
         app.launch()
         return app
