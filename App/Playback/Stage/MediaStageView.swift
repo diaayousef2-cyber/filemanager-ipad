@@ -27,6 +27,8 @@ struct MediaStageView: View {
                 // The dock's ground takes files dragged from the explorer, like its pictures do.
                 if let area = shown.docks[side] {
                     DockDropArea(drop: stage.dockDropActions(side, layout: base))
+                        // Pure drag ground, not a second accessibility target over the dock's picture.
+                        .accessibilityHidden(true)
                         .frame(width: area.width, height: area.height).transition(DockOpening(side: side)).offset(x: area.x, y: area.y).zIndex(1)
                 }
             }

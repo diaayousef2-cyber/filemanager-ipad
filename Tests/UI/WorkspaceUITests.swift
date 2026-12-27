@@ -193,7 +193,7 @@ import XCTest
             let count = app.descendants(matching: .any).matching(identifier: canvas.identifier).count
             return "matches=\(count) hittable=\(canvas.isHittable) frame=\(canvas.frame) native=\(canvas.value as? String ?? "not exposed")"
         }
-        let dockBefore = evidence(first)
+        let dockBefore = evidence(first), dockFrameBefore = first.frame
 
         second.tap()
         let minimize = app.buttons["picture.minimize.Clip 2.mp4"]; XCTAssertTrue(minimize.waitForExistence(timeout: 5)); minimize.tap()
@@ -210,36 +210,50 @@ import XCTest
         XCTAssertTrue(pause.waitForExistence(timeout: 5))
         if pause.label.hasPrefix("Pause") { pause.tap() }
 
+        let floatingFrameBefore = second.frame
         second.doubleTap()
         let back = app.buttons["player.close"]; XCTAssertTrue(back.waitForExistence(timeout: 5))
-        XCTAssertFalse(first.exists && first.isHittable, "the docked picture waits on the shelf")
+        XCTAssertTrue(first.waitForNonExistence(timeout: 5), "the docked picture waits on the shelf, rather than staying an unreachable canvas")
         attach("Picture full screen", app)
         back.tap()
         XCTAssertTrue(first.waitForExistence(timeout: 5))
         let returned = NSPredicate { _, _ in
             guard first.exists, second.exists else { return false }
-            let dock = first.isHittable, floating = second.isHittable
-            return dock && floating
+            func restored(_ actual: CGRect, _ previous: CGRect) -> Bool {
+                abs(actual.minX - previous.minX) <= 2 && abs(actual.minY - previous.minY) <= 2
+                    && abs(actual.width - previous.width) <= 2 && abs(actual.height - previous.height) <= 2
+            }
+            return restored(first.frame, dockFrameBefore) && restored(second.frame, floatingFrameBefore)
         }
         guard XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: returned, object: nil)], timeout: 5) == .completed else {
-            let dock = evidence(first), floating = evidence(second)
             let hierarchy = XCTAttachment(string: app.debugDescription)
             hierarchy.name = "Accessibility hierarchy after returning from full screen"; hierarchy.lifetime = .keepAlways; add(hierarchy)
             attach("Pictures after returning from full screen", app)
-            XCTFail("Both returned canvases must accept touches. Dock before expansion: \(dockBefore). After: dock \(dock); floating \(floating)")
+            XCTFail("Both pictures must return to their positions. Dock before expansion: \(dockBefore). After: dock \(evidence(first)); floating \(evidence(second))")
             return
         }
+        XCTAssertGreaterThanOrEqual(clip.frame.minX, first.frame.maxX - 2, "the explorer again moves beside the restored dock")
+        let route = XCTAttachment(string: "Before: \(dockBefore)\nAfter: dock \(evidence(first)); floating \(evidence(second))")
+        route.name = "Native picture routing"; route.lifetime = .keepAlways; add(route)
         func close(_ canvas: XCUIElement, named name: String) {
             let button = app.buttons["picture.close." + name]
-            // Tapping a canvas toggles its controls. Don't hide an already visible Close.
-            if !button.exists || !button.isHittable { canvas.tap() }
-            let ready = NSPredicate(format: "exists == true AND hittable == true")
-            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: button)], timeout: 5), .completed)
+            // Exercise the normal named canvas tap. The old simulator run returned
+            // isHittable=false for the dock even though UIKit hitTest actually
+            // returned that canvas. Prove the real interaction by requiring it to
+            // reveal its own controls, then require a real Close tap to remove it.
+            // No coordinate fallback or direct invocation of model/accessibility actions.
+            if button.exists {
+                canvas.tap()
+                XCTAssertTrue(button.waitForNonExistence(timeout: 5), "the canvas tap hides \(name)'s controls")
+            }
+            canvas.tap()
+            XCTAssertTrue(button.waitForExistence(timeout: 5), "the canvas tap reveals \(name)'s controls")
+            XCTAssertTrue(button.isEnabled)
             button.tap()
             XCTAssertTrue(canvas.waitForNonExistence(timeout: 5), "Close removed \(name)")
         }
         close(first, named: "Clip 1.mp4")
-        XCTAssertTrue(second.exists && second.isHittable, "closing the dock must not remove or cover the other picture")
+        XCTAssertTrue(second.exists, "closing the dock must not remove the other picture")
         close(second, named: "Clip 2.mp4")
     }
 

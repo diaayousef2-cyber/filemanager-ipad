@@ -26,7 +26,8 @@ struct PictureChrome: View {
 
     var body: some View {
         ZStack {
-            PictureGestureSurface(name: item.name, actions: actions).allowsHitTesting(!window.passThrough)
+            PictureGestureSurface(name: item.name, actions: actions)
+                .allowsHitTesting(!window.passThrough).accessibilityHidden(window.passThrough)
             if window.passThrough { handle }
             else if showing, !resizing {
                 PictureControls(stage: stage, item: item, window: window, size: frame.size, full: full, safe: safe, frame: frame).transition(.opacity)

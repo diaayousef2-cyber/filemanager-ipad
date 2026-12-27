@@ -32,12 +32,13 @@ struct PictureGestureSurface: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(actions) }
     func makeUIView(context: Context) -> UIView {
         #if DEBUG && targetEnvironment(simulator)
-        let view = ProcessInfo.processInfo.arguments.contains("--picture-hit-diagnostics") ? PictureHitProbe() : UIView()
+        let view: PictureCanvasView = ProcessInfo.processInfo.arguments.contains("--picture-hit-diagnostics") ? PictureHitProbe() : PictureCanvasView()
         #else
-        let view = UIView()
+        let view = PictureCanvasView()
         #endif
         view.backgroundColor = .clear; view.isMultipleTouchEnabled = true
         let coordinator = context.coordinator
+        view.coordinator = coordinator
         let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.pan(_:))); pan.maximumNumberOfTouches = 1
         coordinator.panRecognizer = pan
         let two = TwoFingerGesture(target: coordinator, action: #selector(Coordinator.two(_:)))
@@ -52,7 +53,9 @@ struct PictureGestureSurface: UIViewRepresentable {
         view.isAccessibilityElement = true
         view.accessibilityIdentifier = "picture.canvas." + name
         view.accessibilityLabel = name + ", picture"
-        view.accessibilityHint = "Tap for controls. Double-tap for full screen. Drag to move. Two fingers resize and move it; or hold its bottom-right corner, then drag."
+        view.accessibilityTraits = .button
+        view.accessibilityHint = "Show or hide controls. Full Screen is also available in Actions."
+        view.accessibilityCustomActions = [UIAccessibilityCustomAction(name: "Full Screen", target: coordinator, selector: #selector(Coordinator.accessibilityExpand(_:)))]
         return view
     }
     func updateUIView(_ view: UIView, context: Context) { context.coordinator.actions = actions; context.coordinator.dropHandler.drop = actions.dockDrop }
@@ -130,6 +133,7 @@ struct PictureGestureSurface: UIViewRepresentable {
         }
         @objc func tap(_ sender: UITapGestureRecognizer) { if sender.state == .ended { actions.tap() } }
         @objc func doubleTap(_ sender: UITapGestureRecognizer) { if sender.state == .ended { actions.doubleTap() } }
+        @objc func accessibilityExpand(_ action: UIAccessibilityCustomAction) -> Bool { actions.doubleTap(); return true }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard gestureRecognizer is UILongPressGestureRecognizer else { return true }
@@ -172,10 +176,21 @@ struct PictureGestureSurface: UIViewRepresentable {
     }
 }
 
+/// An accessible activation follows the very same path as a physical tap. A VoiceOver
+/// double-tap activates the selected item, not the raw two-tap fullscreen recognizer.
+@MainActor private class PictureCanvasView: UIView {
+    weak var coordinator: PictureGestureSurface.Coordinator?
+    override func accessibilityActivate() -> Bool {
+        guard let coordinator else { return false }
+        coordinator.actions.tap()
+        return true
+    }
+}
+
 #if DEBUG && targetEnvironment(simulator)
 /// Only the dock restoration UI test requests this. It observes native hit routing; it neither
 /// synthesizes a touch nor changes the hit region, recognizers, accessibility frame or activation point.
-@MainActor private final class PictureHitProbe: UIView {
+@MainActor private final class PictureHitProbe: PictureCanvasView {
     private var inspecting = false
     override var accessibilityValue: String? {
         get {
