@@ -357,6 +357,13 @@ extension AppModel {
             _ = try await vault.setFolderTones(Dictionary(tones.map { ($0.id, $0.from) }, uniquingKeysWith: { first, _ in first }), session: session)
             return .vaultToned(tones.map { .init(id: $0.id, from: $0.to, to: $0.from) })
         case .albums(let edits):
+            // E.g. the public shelf is being read again just after lock. A temporary read
+            // is not a conflicting edit: join that read, then compare against its verified result.
+            while !shelf.closed, shelf.loading, let read = shelf.albumRead {
+                job.step("Reading albums", done: job.completed, of: job.total)
+                await read.task.value
+                try Task.checkCancellation()
+            }
             // Beside files, an album that was changed since must not hold them back.
             guard !shelf.closed, let back = AlbumEdit.undoing(edits, in: shelf.albums) else {
                 job.fail("Album", FMError.unsupported("The album was changed again since, so it stays as it is.")); return .albums([])

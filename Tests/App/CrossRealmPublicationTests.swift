@@ -39,12 +39,41 @@ import FileManagerCore
         let url = try model.publicStore.fileURL(copyPath)
         XCTAssertEqual(PublicFileIdentity.read(url), copy.identity)
         XCTAssertEqual(try Data(contentsOf: url), Data([7, 3]))
+        // Keep the real post-lock album read in flight while the user presses Undo.
+        // Model a pending write on that shelf only; no disk, timing or fixture delay is needed.
+        let shelf = model.center.publicShelf
+        await shelf.save?.value
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        shelf.save = Task {
+            for await _ in release.stream { break }
+            shelf.save = nil
+        }
         model.lock(); await model.pendingLock?.value
-        model.undo(); try await model.settled()
+        let readDeadline = ContinuousClock.now + .seconds(8)
+        while !shelf.loading && ContinuousClock.now < readDeadline { await Task.yield() }
+        XCTAssertTrue(shelf.loading, "Lock should revalidate the public albums")
+        model.undo()
+        let replay = try XCTUnwrap(model.history.replaying)
+        let replayDeadline = ContinuousClock.now + .seconds(8)
+        while replay.active && replay.current != "Reading albums" && ContinuousClock.now < replayDeadline { await Task.yield() }
+        XCTAssertEqual(replay.current, "Reading albums", "Undo must join the real reload, not fail or change files early")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        release.continuation.finish()
+        await replay.finished()
+        XCTAssertEqual(replay.state, .finished, model.notice ?? "Compound Undo failed")
         XCTAssertEqual(model.center.publicShelf.albums.first { $0.id == album.id }?.entries, album.entries)
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         XCTAssertEqual(PublicFileIdentity.read(try model.publicStore.fileURL(original.path)), original.identity)
         XCTAssertEqual(model.redoTitle, "Redo Duplicate")
+        model.redo()
+        let redo = try XCTUnwrap(model.history.replaying)
+        await redo.finished(); await shelf.save?.value
+        XCTAssertEqual(redo.state, .finished, model.notice ?? "Compound Redo failed")
+        XCTAssertEqual(PublicFileIdentity.read(url), copy.identity)
+        XCTAssertEqual(try Data(contentsOf: url), Data([7, 3]))
+        let stored = try await model.publicPlaylists.load()
+        XCTAssertEqual(stored.first { $0.id == album.id }?.entries, updated.entries)
     }
 
     func testDelayedAlbumArrivalCannotAdoptAnotherFileAtThePublishedPath() async throws {

@@ -48,8 +48,18 @@ extension AppModel {
 
     func loadPlaylists() async {
         albumMoveIndex.clear()
-        let shelf = shelf, token = UUID(), privateMode = inVault
+        let shelf = shelf, token = UUID()
         shelf.generation = token; shelf.loading = true; shelf.read = ProcessInfo.processInfo.systemUptime
+        let task = Task {
+            defer { if shelf.albumRead?.generation == token { shelf.albumRead = nil } }
+            await readPlaylists(in: shelf, token: token)
+        }
+        shelf.albumRead = (token, task)
+        await task.value
+    }
+
+    private func readPlaylists(in shelf: LibraryShelf, token: UUID) async {
+        let privateMode = shelf.privately
         await shelf.save?.value
         // Another window can ask for the same list meanwhile; the newest answer counts. Until one has come the list
         // counts as unread, and nothing can be saved over it.

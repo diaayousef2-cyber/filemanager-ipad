@@ -15,6 +15,8 @@ import FileManagerCore
     var loadFailed = false
     var loading = true
     @ObservationIgnored var generation = UUID()
+    /// The newest read of this particular shelf, shared with file jobs that need its verified albums.
+    @ObservationIgnored var albumRead: (generation: UUID, task: Task<Void, Never>)?
     /// When the albums were read last, so that a list that cannot be read is not tried over and over.
     @ObservationIgnored var read = 0.0
     /// At most one in-flight write and one latest pending snapshot. The lock
