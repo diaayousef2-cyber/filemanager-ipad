@@ -31,7 +31,12 @@ struct PictureGestureSurface: UIViewRepresentable {
     var actions: PictureActions
     func makeCoordinator() -> Coordinator { Coordinator(actions) }
     func makeUIView(context: Context) -> UIView {
-        let view = UIView(); view.backgroundColor = .clear; view.isMultipleTouchEnabled = true
+        #if DEBUG && targetEnvironment(simulator)
+        let view = ProcessInfo.processInfo.arguments.contains("--picture-hit-diagnostics") ? PictureHitProbe() : UIView()
+        #else
+        let view = UIView()
+        #endif
+        view.backgroundColor = .clear; view.isMultipleTouchEnabled = true
         let coordinator = context.coordinator
         let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.pan(_:))); pan.maximumNumberOfTouches = 1
         coordinator.panRecognizer = pan
@@ -166,3 +171,38 @@ struct PictureGestureSurface: UIViewRepresentable {
         dropped = false
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+/// Only the dock restoration UI test requests this. It observes native hit routing; it neither
+/// synthesizes a touch nor changes the hit region, recognizers, accessibility frame or activation point.
+@MainActor private final class PictureHitProbe: UIView {
+    private var inspecting = false
+    override var accessibilityValue: String? {
+        get {
+            guard !inspecting, let window else { return super.accessibilityValue }
+            inspecting = true
+            defer { inspecting = false }
+            let center = CGPoint(x: bounds.midX, y: bounds.midY)
+            func describe(_ target: UIView?) -> String {
+                var parts = [String](), current = target
+                while let view = current, parts.count < 5 {
+                    let drops = view.interactions.compactMap { ($0 as? UIDropInteraction)?.delegate }
+                        .map { String(describing: type(of: $0)) }.joined(separator: ",")
+                    parts.append(String(describing: type(of: view)) + (view === self ? "[self]" : "")
+                        + (view.accessibilityIdentifier.map { "#\($0)" } ?? "") + (drops.isEmpty ? "" : "[drop:\(drops)]"))
+                    current = view.superview
+                }
+                return parts.isEmpty ? "none" : parts.joined(separator: " < ")
+            }
+            let native = describe(window.hitTest(convert(center, to: window), with: nil))
+            let above = window.windowScene?.windows.compactMap { candidate -> String? in
+                guard candidate.windowLevel.rawValue > window.windowLevel.rawValue, !candidate.isHidden, candidate.isUserInteractionEnabled,
+                      let hit = candidate.hitTest(convert(center, to: candidate), with: nil) else { return nil }
+                return describe(hit)
+            } ?? []
+            return "inWindow=\(convert(bounds, to: window)) axFrame=\(accessibilityFrame) axPoint=\(accessibilityActivationPoint) centerHit=\(native) above=\(above)"
+        }
+        set { super.accessibilityValue = newValue }
+    }
+}
+#endif

@@ -157,7 +157,7 @@ import XCTest
     /// shelf, and full screen putting the other picture away until it leaves.
     func testPicturesDockMinimizeAndExpand() {
         continueAfterFailure = false
-        let app = XCUIApplication(); app.launchArguments = ["--workspace-ui-fixture"]; app.launch()
+        let app = XCUIApplication(); app.launchArguments = ["--workspace-ui-fixture", "--picture-hit-diagnostics"]; app.launch()
         defer { XCUIDevice.shared.orientation = .portrait }
         XCUIDevice.shared.orientation = .landscapeLeft
         _ = pausedPlayer(app)
@@ -188,6 +188,13 @@ import XCTest
         let narrower = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in first.frame.width < was - 40 }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [narrower], timeout: 10), .completed, "the divider follows the finger")
 
+        func evidence(_ canvas: XCUIElement) -> String {
+            guard canvas.exists else { return "absent" }
+            let count = app.descendants(matching: .any).matching(identifier: canvas.identifier).count
+            return "matches=\(count) hittable=\(canvas.isHittable) frame=\(canvas.frame) native=\(canvas.value as? String ?? "not exposed")"
+        }
+        let dockBefore = evidence(first)
+
         second.tap()
         let minimize = app.buttons["picture.minimize.Clip 2.mp4"]; XCTAssertTrue(minimize.waitForExistence(timeout: 5)); minimize.tap()
         let shelf = app.buttons["shelf"]; XCTAssertTrue(shelf.waitForExistence(timeout: 5))
@@ -209,11 +216,31 @@ import XCTest
         attach("Picture full screen", app)
         back.tap()
         XCTAssertTrue(first.waitForExistence(timeout: 5))
-        let returned = NSPredicate { _, _ in first.exists && second.exists && first.isHittable && second.isHittable }
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: returned, object: nil)], timeout: 5), .completed)
-        first.tap(); app.buttons["picture.close.Clip 1.mp4"].tap()
-        second.tap(); app.buttons["picture.close.Clip 2.mp4"].tap()
-        XCTAssertFalse(second.waitForExistence(timeout: 2))
+        let returned = NSPredicate { _, _ in
+            guard first.exists, second.exists else { return false }
+            let dock = first.isHittable, floating = second.isHittable
+            return dock && floating
+        }
+        guard XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: returned, object: nil)], timeout: 5) == .completed else {
+            let dock = evidence(first), floating = evidence(second)
+            let hierarchy = XCTAttachment(string: app.debugDescription)
+            hierarchy.name = "Accessibility hierarchy after returning from full screen"; hierarchy.lifetime = .keepAlways; add(hierarchy)
+            attach("Pictures after returning from full screen", app)
+            XCTFail("Both returned canvases must accept touches. Dock before expansion: \(dockBefore). After: dock \(dock); floating \(floating)")
+            return
+        }
+        func close(_ canvas: XCUIElement, named name: String) {
+            let button = app.buttons["picture.close." + name]
+            // Tapping a canvas toggles its controls. Don't hide an already visible Close.
+            if !button.exists || !button.isHittable { canvas.tap() }
+            let ready = NSPredicate(format: "exists == true AND hittable == true")
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: button)], timeout: 5), .completed)
+            button.tap()
+            XCTAssertTrue(canvas.waitForNonExistence(timeout: 5), "Close removed \(name)")
+        }
+        close(first, named: "Clip 1.mp4")
+        XCTAssertTrue(second.exists && second.isHittable, "closing the dock must not remove or cover the other picture")
+        close(second, named: "Clip 2.mp4")
     }
 
     func testDoubleTapSeeksBarsHideAndPullDownCloses() {
