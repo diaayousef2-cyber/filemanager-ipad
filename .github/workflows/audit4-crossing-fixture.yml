@@ -1,0 +1,16 @@
+name: Audit4 transfer crash fixture custody
+on:
+  push:
+    branches: ['bench/audit4-crossing-fixture']
+permissions:
+  contents: read
+jobs:
+  crossing:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y python3 clang
+      - run: python3 scripts/host-swift-check.py --only vault --part transfers --cases 1 --jobs 3 --part-timeout 300
+      - run: python3 scripts/host-swift-check.py --only vault --part transfers2 --cases 1 --jobs 3 --part-timeout 300
