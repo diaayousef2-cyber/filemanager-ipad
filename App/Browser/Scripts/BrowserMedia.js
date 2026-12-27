@@ -15,7 +15,10 @@
   const chunks = /(?:\.(?:m4s|cmfv|cmfa|cmft|key)$|\/(?:seg(?:ment)?[-_]?\d+|chunk[-_](?:stream|[0-9])|init[-_.]|fragment[-_]?\d+))/i;
   const known = new Map(), pending = new Map(), blobs = new Map(), shadowRoots = new Set();
   const captions = new Map();
+  const frame = Math.random().toString(36).slice(2,18);
   let sentCaptions = 0, groups = 0;
+  // Each frame has its own DOM counter. Keep the document namespace inside the 20-char bridge key.
+  function groupKey(type) { return frame.slice(0,10)+':'+type+(++groups).toString(36); }
   let queued = false, scanning = false, playbackOnly = false, sentPlaybackOnly = false, drm = '', sentDRM = '';
 
   function fromMIME(value) {
@@ -197,7 +200,7 @@
             report(item,/AudioObject/i.test(String(value['@type']))?'audio':'video',origin,'',typeof value.name==='string'?value.name:'');
         } else if (item && typeof item==='object' && visit.length<320) {
           // The files of one list are often one video in several sizes; the app decides by their sizes.
-          const list = Array.isArray(item) && item.length>1 && item.length<=24 ? 'j'+(++groups) : group;
+          const list = Array.isArray(item) && item.length>1 && item.length<=24 ? groupKey('j') : group;
           visit.push({value:item, depth:depth+1, media:media||candidate||playlist||/^(?:sources|streams|formats|renditions|playlist)$/.test(key), group:list,
             text:text||/^(?:captions|subtitles|texttracks|closedcaptions|tracks)$/.test(key)});
         } else if (typeof item==='string' && media && candidate && /^\S{1,512}$/.test(item) && (hint || fromPath(item.split('?')[0]))) {
@@ -217,7 +220,7 @@
     if (tag==='video'||tag==='audio'||(tag==='source' && e.parentElement?.matches('video,audio'))) {
       const kind = tag==='audio'||e.parentElement?.localName==='audio'?'audio':'video';
       const owner = tag==='source' ? e.parentElement : e;
-      if (!owners.has(owner)) owners.set(owner, 'e'+(++groups));
+      if (!owners.has(owner)) owners.set(owner, groupKey('e'));
       const more = {height: lines(...['res','label','size','title','data-res','data-quality','data-label'].map(name=>e.getAttribute(name)).filter(Boolean)), group: owners.get(owner)};
       for (const raw of [e.currentSrc,e.src,e.getAttribute('data-src'),e.getAttribute('data-video-src'),e.getAttribute('data-audio-src')])
         report(raw,kind,'element',e.type || '',e.title||'',0,more);
@@ -404,7 +407,7 @@
     return root;
   });
   // Which videos play: the browser offers their speed and controls only then.
-  const frame = Math.random().toString(36).slice(2,18), players = new Set();
+  const players = new Set();
   let playing = false, current, loop = false;
   function checkPlaying(gone=false) {
     for (const video of players) if (gone || video.paused || video.ended || !video.isConnected) players.delete(video);

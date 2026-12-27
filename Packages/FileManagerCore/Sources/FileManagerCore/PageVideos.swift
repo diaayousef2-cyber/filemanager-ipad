@@ -49,8 +49,10 @@ public struct PageVideoFiles: Hashable, Identifiable, Sendable {
             }
             if !gone.isEmpty { left.removeAll { gone.contains($0.url) } }
         }
-        collect(\.group)
-        collect { skeleton($0.url) }
+        // Author-declared lists belong to one document; never merge different players merely
+        // because their CDN filenames resemble one another.
+        collect { item in item.group.map { (item.page?.absoluteString ?? "") + "\u{0}" + $0 } }
+        collect { $0.group == nil ? skeleton($0.url) : nil }
         let place = Dictionary(uniqueKeysWithValues: sized.enumerated().map { ($0.element.url, $0.offset) })
         return (result + left.map { [$0] }).map { files -> (Int, PageVideoFiles) in
             let first = files.lazy.compactMap { place[$0.url] }.min() ?? 0
@@ -63,11 +65,14 @@ public struct PageVideoFiles: Hashable, Identifiable, Sendable {
     static func height(in url: URL) -> Int? { marks(url.path).first.map(\.height) }
     /// The address with its size taken out.
     static func skeleton(_ url: URL) -> String? {
-        let path = url.path, found = marks(path)
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: true), parts.host != nil else { return nil }
+        var path = parts.percentEncodedPath
+        let found = marks(path), query = parts.percentEncodedQuery
         guard !found.isEmpty else { return nil }
-        var result = path
-        for mark in found.reversed() { result.replaceSubrange(mark.range, with: "#") }
-        return (url.host ?? "").split(separator: ".").suffix(2).joined(separator: ".") + result
+        for mark in found.reversed() { path.replaceSubrange(mark.range, with: "#") }
+        parts.percentEncodedPath = ""; parts.query = nil; parts.fragment = nil
+        guard let origin = parts.string else { return nil }
+        return origin + path + (query.map { "?" + $0 } ?? "")
     }
     private static func marks(_ path: String) -> [(range: Range<String.Index>, height: Int)] {
         var result: [(Range<String.Index>, Int)] = [], at = path.startIndex
@@ -128,12 +133,25 @@ public struct PageFindings: Sendable {
             return rank(a) < rank(b)
         }
     }
-    /// The present address of something that had another one before: the same file, or the only one there is.
-    public func match(_ old: URL, stream: Bool) -> PageMediaItem? {
+    /// A renewable link is not an object ID. Prefer a byte-for-byte URL, then the same resource
+    /// on its original origin, then an unambiguous mirror. Never silently offer a different
+    /// query-selected object. Already-saved bytes cannot switch on filename/position alone.
+    public func match(_ old: URL, stream: Bool, hasSavedBytes: Bool = false) -> PageMediaItem? {
         let candidates = stream ? streams : media.filter { !$0.kind.isManifest && $0.kind != .blob }
-        if let same = candidates.first(where: { $0.url.path == old.path }) { return same }
-        let named = candidates.filter { $0.url.lastPathComponent == old.lastPathComponent }
-        return named.count == 1 ? named[0] : candidates.count == 1 ? candidates[0] : nil
+        if let exact = candidates.first(where: { $0.url.absoluteString == old.absoluteString }) { return exact }
+        let path = old.path(percentEncoded: true), query = DownloadPolicy.stableQuery(old)
+        let eligible = candidates.filter { $0.url.scheme?.lowercased() == old.scheme?.lowercased() && DownloadPolicy.stableQuery($0.url) == query }
+        if path.count > 1 || !query.isEmpty {
+            let samePath = eligible.filter { $0.url.path(percentEncoded: true) == path }
+            let local = samePath.filter { $0.url.host?.lowercased() == old.host?.lowercased() && $0.url.port == old.port }
+            if !local.isEmpty { return local.count == 1 ? local[0] : nil }
+            if !samePath.isEmpty { return samePath.count == 1 ? samePath[0] : nil }
+        }
+        guard !hasSavedBytes else { return nil }
+        let name = path.split(separator: "/").last
+        let named = eligible.filter { name != nil && $0.url.path(percentEncoded: true).split(separator: "/").last == name }
+        if !named.isEmpty { return named.count == 1 ? named[0] : nil }
+        return candidates.count == 1 ? eligible.first : nil
     }
 }
 

@@ -23,16 +23,17 @@ public enum DownloadPolicy {
     }
     /// Two addresses of one place that differ only in what lets a link run out: signatures, tokens, times.
     public static func sameUnsigned(_ a: URL, _ b: URL) -> Bool {
-        guard a != b, a.scheme?.lowercased() == b.scheme?.lowercased(), a.host?.lowercased() == b.host?.lowercased(), a.port == b.port, a.path == b.path,
-              a.path.count > 1 else { return false }
-        func rest(_ url: URL) -> [String]? {
-            guard let text = url.query, !text.isEmpty else { return [] }
-            return text.split(separator: "&").filter { item in
-                let name = item.prefix { $0 != "=" }.lowercased()
-                return !signing.contains(name) && !name.hasPrefix("x-amz-") && !name.hasPrefix("x-goog-")
-            }.map(String.init).sorted()
-        }
-        return rest(a) == rest(b)
+        guard a != b, a.scheme?.lowercased() == b.scheme?.lowercased(), a.host?.lowercased() == b.host?.lowercased(), a.port == b.port,
+              a.path(percentEncoded: true) == b.path(percentEncoded: true), a.path(percentEncoded: true).count > 1 else { return false }
+        return stableQuery(a) == stableQuery(b)
+    }
+    /// Keep the original encoded spelling and all non-signing query fields: e.g. ?id=2 is not ?id=1.
+    static func stableQuery(_ url: URL) -> [String] {
+        guard let text = url.query(percentEncoded: true), !text.isEmpty else { return [] }
+        return text.split(separator: "&").filter { item in
+            let name = item.prefix { $0 != "=" }.lowercased()
+            return !signing.contains(name) && !name.hasPrefix("x-amz-") && !name.hasPrefix("x-goog-")
+        }.map(String.init).sorted()
     }
     private static let signing: Set<String> = [
         "token", "auth_token", "access_token", "sig", "signature", "sign", "hash", "hmac", "md5", "expires", "expire", "expiry", "exp", "policy", "key-pair-id",

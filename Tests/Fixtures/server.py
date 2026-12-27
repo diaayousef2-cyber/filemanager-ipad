@@ -28,6 +28,17 @@ class Handler(SimpleHTTPRequestHandler):
         if path.startswith("/native-interop/"):
             # Ordinary publisher declarations. Payload is our committed, synthetic video-only VP9 fixture.
             kind = path.removeprefix("/native-interop/")
+            if kind == "players":
+                return self.send_fixture(b'<!doctype html><title>Two peers</title><iframe name="first" src="/native-interop/player"></iframe><iframe name="second" src="/native-interop/player"></iframe>', "text/html", head)
+            if kind == "player":
+                # Both frames load exactly the same page and each owns a first <video>. Their
+                # labels/addresses differ; no script, manifest or network service outside this fixture.
+                page = b"""<!doctype html><title>Peer</title><video preload="none" id="clip"></video>
+                    <script>for (const h of (window.name==='first'?[360,720]:[480,1080])) {
+                    const s=document.createElement('source'); s.type='video/webm';
+                    s.setAttribute('data-quality', h+'p'); s.src='/native-interop/payload?peer='+window.name+'&height='+h;
+                    document.getElementById('clip').appendChild(s); }</script>"""
+                return self.send_fixture(page, "text/html", head)
             if kind == "live-enabled":
                 import os
                 return self.send_fixture(os.getenv("FM_NATIVE_DOWNLOAD_LIVE", "0").encode(), "text/plain", head)

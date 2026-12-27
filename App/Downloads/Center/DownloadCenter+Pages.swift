@@ -21,9 +21,17 @@ extension DownloadCenter {
         record.artwork = record.artwork ?? found.picture; record.author = record.author ?? found.author
         if record.captions == nil { record.captions = wanted(found.captions) }
         let had = record.file, planned = record.plan != nil
+        func fileCandidate() -> PageMediaItem? {
+            if let had {
+                let partial = had.saved > 0
+                let matched = found.match(had.url, stream: false, hasSavedBytes: partial)
+                if matched != nil || partial { return matched }
+            }
+            return found.bestFiles?.pick(maximumHeight: settings.quality.height) ?? found.sounds.first
+        }
         if record.canUse(.stream), let stream = await bestStream(found, record: record, cookies: cookies) {
             record.kind = .stream; record.file = nil; record.source = stream.url; record.page = stream.page ?? page; record.userAgent = record.userAgent ?? stream.userAgent; record.replan = planned
-        } else if record.canUse(.file), let file = (had.flatMap { found.match($0.url, stream: false) }) ?? found.bestFiles?.pick(maximumHeight: settings.quality.height) ?? found.sounds.first {
+        } else if record.canUse(.file), let file = fileCandidate() {
             record.kind = .file; record.mediaIntent = true; record.source = file.url; record.page = file.page ?? page; record.userAgent = record.userAgent ?? file.userAgent
             if had != nil { record.file?.relink(file.url) } else {
                 if record.fixedName != true {
@@ -68,7 +76,10 @@ extension DownloadCenter {
     func presentAddress(_ record: DownloadRecord, stream: Bool) async -> PageMediaItem? {
         guard let page = record.lookup ?? record.page, let pageReader else { return nil }
         update(record.id) { $0.detail = "Looking for its new link…" }
-        guard let found = try? await pageReader(visit(record, page: page)), let item = found.match(record.file?.url ?? record.source, stream: stream), item.url != record.source else { return nil }
+        let partial = (record.file?.saved ?? 0) > 0 || (stream && !record.canUse(.file))
+        guard let found = try? await pageReader(visit(record, page: page)),
+              let item = found.match(record.file?.url ?? record.source, stream: stream, hasSavedBytes: partial),
+              item.url != record.source else { return nil }
         return item
     }
 
