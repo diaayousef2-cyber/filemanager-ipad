@@ -92,7 +92,7 @@ public enum SmartPlaylistEngine {
 
     /// The worst retained candidate is at the root. Replacing it skips allocating
     /// and ordering every match merely to choose a limited album's best k.
-    private static func siftDown(_ heap: inout [Int], from start: Int, before: (Int, Int) -> Bool) {
+    private static func siftDown<Element>(_ heap: inout [Element], from start: Int, before: (Element, Element) -> Bool) {
         var root = start
         let value = heap[root]
         while root < heap.count / 2 {
@@ -102,6 +102,36 @@ public enum SmartPlaylistEngine {
             heap[root] = heap[worse]; root = worse
         }
         heap[root] = value
+    }
+
+    /// Store the comparison key *in* the heap entry. Eviction releases the key immediately;
+    /// a name-sorted top 40 must not keep 200,000 folded Unicode names or an equally long side index.
+    static func selectBest<Element>(count: Int, cap: Int, checkpoint: () throws -> Void,
+                                    candidate: (Int) -> Element?, before: (Element, Element) -> Bool) rethrows -> [Element] {
+        guard count > 0, cap > 0 else { return [] }
+        let bounded = cap <= count / 2
+        var kept: [Element] = [], heapified = false
+        if bounded { kept.reserveCapacity(min(cap, 256)) }
+        for i in 0..<count {
+            if i & 511 == 0 { try checkpoint() }
+            guard let row = candidate(i) else { continue }
+            if !bounded || kept.count < cap { kept.append(row); continue }
+            if !heapified {
+                for root in (0..<(kept.count / 2)).reversed() { siftDown(&kept, from: root, before: before) }
+                heapified = true
+            }
+            if before(row, kept[0]) { kept[0] = row; siftDown(&kept, from: 0, before: before) }
+        }
+        var comparisons = 0
+        try kept.sort { left, right in
+            comparisons &+= 1; if comparisons & 1023 == 0 { try checkpoint() }
+            return before(left, right)
+        }
+        if kept.count > cap { kept.removeLast(kept.count - cap) }
+        return kept
+    }
+    private struct Named {
+        let index: Int, key: NaturalKey
     }
 
     /// Indices of matching candidates in album order. An unlimited album
@@ -114,10 +144,10 @@ public enum SmartPlaylistEngine {
         let cap = min(candidates.count, max(0, rules.limit ?? .max))
         guard cap > 0 else { return [] }
         let matcher = Matcher(rules, now: now)
-        let bounded = cap <= candidates.count / 2
-        var kept: [Int] = []
-        if bounded { kept.reserveCapacity(min(cap, 256)) }
         if rules.sort == .random {
+            let bounded = cap <= candidates.count / 2
+            var kept: [Int] = []
+            if bounded { kept.reserveCapacity(min(cap, 256)) }
             var rng = AlbumRandom(state: entropy), seen = 0
             for i in candidates.indices {
                 if i & 511 == 0 { try checkpoint() }
@@ -134,43 +164,28 @@ public enum SmartPlaylistEngine {
                 let j = Int.random(in: 0...i, using: &rng)
                 kept.swapAt(i, j)
             }
-        } else {
-            let before: (Int, Int) -> Bool
-            // Only of what fits the rules: of a large library that is often little.
-            var keys = [NaturalKey?](repeating: nil, count: rules.sort == .name ? candidates.count : 0)
-            switch rules.sort {
-            case .name:
-                // The order folders have, by keys made once instead of asking the system for every pair.
-                before = { i, j in
-                    guard let a = keys[i], let b = keys[j] else { return i < j }
-                    let c = NaturalKey.compare(a, b); return c == 0 ? i < j : c < 0
-                }
-            case .oldest:
-                before = { i, j in let a = candidates[i].modified, b = candidates[j].modified; return a == b ? i < j : a < b }
-            case .newest:
-                before = { i, j in let a = candidates[i].modified, b = candidates[j].modified; return a == b ? i < j : a > b }
-            case .largest:
-                before = { i, j in let a = candidates[i].size, b = candidates[j].size; return a == b ? i < j : a > b }
-            case .random: preconditionFailure("Handled by the reservoir above")
-            }
-            var heapified = false
-            for i in candidates.indices {
-                if i & 511 == 0 { try checkpoint() }
-                guard matcher.accepts(candidates[i]) else { continue }
-                if rules.sort == .name { keys[i] = NaturalKey(candidates[i].name) }
-                if !bounded || kept.count < cap { kept.append(i); continue }
-                if !heapified {
-                    for root in (0..<(kept.count / 2)).reversed() { siftDown(&kept, from: root, before: before) }
-                    heapified = true
-                }
-                if before(i, kept[0]) { kept[0] = i; siftDown(&kept, from: 0, before: before) }
-            }
-            var comparisons = 0
-            try kept.sort { i, j in
-                comparisons &+= 1; if comparisons & 1023 == 0 { try checkpoint() }
-                return before(i, j)
-            }
+            return kept.count <= cap ? kept : Array(kept.prefix(cap))
         }
-        return kept.count <= cap ? kept : Array(kept.prefix(cap))
+        let before: (Int, Int) -> Bool
+        switch rules.sort {
+        case .name:
+            let selected = try selectBest(count: candidates.count, cap: cap, checkpoint: checkpoint, candidate: { i -> Named? in
+                let item = candidates[i]
+                return matcher.accepts(item) ? Named(index: i, key: NaturalKey(item.name)) : nil
+            }) { a, b in
+                let order = NaturalKey.compare(a.key, b.key)
+                return order == 0 ? a.index < b.index : order < 0
+            }
+            return selected.map(\.index)
+        case .oldest:
+            before = { i, j in let a = candidates[i].modified, b = candidates[j].modified; return a == b ? i < j : a < b }
+        case .newest:
+            before = { i, j in let a = candidates[i].modified, b = candidates[j].modified; return a == b ? i < j : a > b }
+        case .largest:
+            before = { i, j in let a = candidates[i].size, b = candidates[j].size; return a == b ? i < j : a > b }
+        case .random: preconditionFailure("Handled by the reservoir above")
+        }
+        return try selectBest(count: candidates.count, cap: cap, checkpoint: checkpoint,
+                              candidate: { matcher.accepts(candidates[$0]) ? $0 : nil }, before: before)
     }
 }

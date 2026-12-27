@@ -3,6 +3,26 @@ import XCTest
 @testable import FileManagerCore
 
 final class SmartAlbumSelectionTests: XCTestCase {
+    func testLimitedOrderedSelectionReleasesDiscardedKeysDuringTheScan() {
+        final class Counter { var live = 0, peak = 0 }
+        final class Key {
+            let number: Int, counter: Counter
+            init(_ number: Int, _ counter: Counter) {
+                self.number = number; self.counter = counter
+                counter.live += 1; counter.peak = max(counter.peak, counter.live)
+            }
+            deinit { counter.live -= 1 }
+        }
+        let count = 16_384, cap = 7, counter = Counter()
+        let numbers = SmartPlaylistEngine.selectBest(count: count, cap: cap, checkpoint: {}, candidate: { i -> Key? in
+            // Entries rejected, accepted and evicted by the same heap used for folded names.
+            let rank = i ^ (i >> 1)
+            return rank.isMultiple(of: 3) ? nil : Key(rank, counter)
+        }, before: { $0.number < $1.number }).map(\.number)
+        XCTAssertEqual(numbers, [1, 2, 4, 5, 7, 8, 10])
+        XCTAssertLessThanOrEqual(counter.peak, cap + 2)
+        XCTAssertEqual(counter.live, 0)
+    }
     private let now = Date(timeIntervalSinceReferenceDate: 700_000_000)
     private struct Sample: RandomNumberGenerator {
         var state: UInt64 = 7103
