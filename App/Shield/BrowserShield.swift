@@ -24,6 +24,8 @@ import FileManagerCore
     @Published var phase = Phase.idle
     @Published var statistics: ShieldStatistics?
     @Published var updating = false
+    /// Only these entries may still publish in the current update; a user reset/remove relinquishes its entry.
+    var activeListUpdateIDs: Set<String> = []
     /// Windows in this library reserve the URL and one slot before starting a custom list download.
     var pendingCustomListURLs: Set<URL> = []
     /// A personal change is being compiled; tabs waiting for it reload when it is ready.

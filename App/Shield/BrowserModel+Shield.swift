@@ -103,7 +103,12 @@ extension BrowserModel {
     /// downloads finish (lists switched on or off meanwhile keep that choice; removed lists stay removed).
     /// The weekly check counts as done only when something downloaded, and stays quiet when offline.
     func updateFilterLists(automatic: Bool = false, only: Set<String>? = nil) async {
-        let result = await shield.update(preferences.shield, only: only)
+        await shield.update(preferences.shield, only: only) { result in
+            mergeListUpdates(result, automatic: automatic, only: only)
+        }
+    }
+
+    func mergeListUpdates(_ result: BrowserShield.UpdateResult, automatic: Bool, only: Set<String>?) {
         let known = Set(shield.lists(preferences.shield).map(\.id))
         for id in result.states.keys where !known.contains(id) { shield.discardDownload(id) }
         let applied = result.states.filter { known.contains($0.key) }

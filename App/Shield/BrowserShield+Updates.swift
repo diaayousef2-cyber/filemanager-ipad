@@ -13,23 +13,32 @@ extension BrowserShield {
 
     /// Downloads the enabled lists that have a source URL, with their `!#include` sublists; keeps each copy
     /// only when it is valid and differs from what is already in use (one write per changed list).
-    func update(_ settings: ShieldSettings, only: Set<String>? = nil) async -> UpdateResult {
+    @discardableResult
+    func update(_ settings: ShieldSettings, only: Set<String>? = nil,
+                fetching: @MainActor (URL, BoundedHTTPClient) async throws -> (String, String) = { try await BrowserShield.download($0, client: $1) },
+                publish: (UpdateResult) -> Void = { _ in }) async -> UpdateResult {
         guard !closed, !updating else { return UpdateResult() }
+        let targets = lists(settings).filter { settings.isEnabled($0) && (only?.contains($0.id) ?? true) }
+        activeListUpdateIDs = Set(targets.map(\.id))
         updating = true
-        defer { updating = false }
+        defer { activeListUpdateIDs.removeAll(); updating = false }
         var result = UpdateResult()
+        var failures: [(id: String, title: String)] = []
         let folder = directory.appendingPathComponent("Lists", isDirectory: true)
         let client = BoundedHTTPClient(cookies: [])
         defer { client.close() }
         // Saved metadata is not proof that the downloaded file still exists. Compare what WebKit can actually use.
         let installed = Dictionary(sources(settings).map { ($0.id, $0.sha) }, uniquingKeysWith: { first, _ in first })
-        for list in lists(settings) where settings.isEnabled(list) && only?.contains(list.id) ?? true {
-            guard !closed, !Task.isCancelled else { return result }
-            guard let url = list.url, HTTPPolicy.allowed(url) else { continue }
+        for list in targets {
+            guard !closed, !Task.isCancelled else { break }
+            guard activeListUpdateIDs.contains(list.id), let url = list.url, HTTPPolicy.allowed(url) else { continue }
             do {
-                let (text, version) = try await Self.download(url, client: client)
+                let (text, version) = try await fetching(url, client)
+                guard !closed, !Task.isCancelled else { break }
+                guard activeListUpdateIDs.contains(list.id) else { continue }
                 let (encoded, sha) = try await Self.fingerprint(text)
-                guard !closed, !Task.isCancelled else { return result }
+                guard !closed, !Task.isCancelled else { break }
+                guard activeListUpdateIDs.contains(list.id) else { continue }
                 let current = installed[list.id]
                 var state = settings.lists[list.id] ?? ShieldListState()
                 if sha != current || damaged.contains(list.id) {
@@ -39,6 +48,8 @@ extension BrowserShield {
                             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                             try encoded.write(to: folder.appendingPathComponent(list.id + ".txt"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                         }
+                        // A reset can also land while the atomic file write is finishing.
+                        guard activeListUpdateIDs.contains(list.id) else { discardDownload(list.id); continue }
                     }
                     state.sha256 = sha; state.version = version; state.bytes = encoded.count
                 }
@@ -47,9 +58,15 @@ extension BrowserShield {
                 state.updated = Date()
                 result.states[list.id] = state
             } catch {
-                result.failures.append(list.title)
+                failures.append((list.id, list.title))
             }
         }
+        guard !closed else { return UpdateResult() }
+        // Earlier entries may have been reset while a later entry was downloading. Commit the filtered
+        // result synchronously on the main actor, before another user action or update can interleave.
+        result.states = result.states.filter { activeListUpdateIDs.contains($0.key) }
+        result.failures = failures.filter { activeListUpdateIDs.contains($0.id) }.map { $0.title }
+        publish(result)
         return result
     }
 
@@ -136,6 +153,7 @@ extension BrowserShield {
 
     /// Deletes a downloaded copy (custom list removed, or a bundled list reset to its snapshot).
     func discardDownload(_ id: String) {
+        activeListUpdateIDs.remove(id)
         damaged.remove(id)
         if volatile { volatileSources[id] = nil; return }
         guard (try? PathPolicy.filename(id + ".txt")) != nil else { return }
