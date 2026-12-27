@@ -1,0 +1,30 @@
+name: Native publisher compatibility host verification
+on:
+  push:
+    branches: ['bench/audit4-native-host-47']
+permissions:
+  contents: read
+concurrency:
+  group: audit4-native-host-47
+  cancel-in-progress: true
+jobs:
+  native-host:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host test tools
+        run: apt-get update && apt-get install -y python3 python3-pip clang curl ffmpeg git
+      - name: Verify enrolled public downloadable video fixtures using native engine
+        env:
+          FM_NATIVE_DOWNLOAD_LIVE: '1'
+        shell: bash
+        run: |
+          python3 Tests/Tooling/NativeHostAudit/run.py --root "$GITHUB_WORKSPACE" --evidence "$RUNNER_TEMP/native-host-47" --jobs 2 --build-jobs 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-host-47-evidence
+          path: ${{ runner.temp }}/native-host-47
+          if-no-files-found: warn
