@@ -218,7 +218,19 @@ units)
   filters=(); while read -r item; do filters+=("$item"); done < <(scope FileManagerTests)
   [ ${#filters[@]} -gt 0 ] || { echo "No unit tests asked for."; exit 0; }
   mkdir -p build/units; fixture build/units || exit 1; expected=$(expected_count FileManagerTests) || exit 2
-  tests build/Units.xcresult 120 2000 "${filters[@]}" -skip-testing:FileManagerTests/DetectionTests/testChallengeScriptsRunInWebKit 2>&1 | tee build/units/xcodebuild.log | grep -E "Test (Case|Suite).*(passed|failed)|error:|\*\* "
+  # Keep ordinary suite limits intact. A selected live publisher test may legitimately spend
+  # five minutes on an actual 200 MB transfer, in addition to WebKit setup and late decode.
+  each=120; all=2000; matrixOnly=1
+  for f in "${filters[@]}"; do
+    case "$f" in
+      -only-testing:FileManagerTests/NativeDownloadSiteMatrixLiveTests|-only-testing:FileManagerTests/NativeDownloadSiteMatrixLiveTests/*|-only-testing:FileManagerTests/NativeDownloadPlayerSiteLiveTests|-only-testing:FileManagerTests/NativeDownloadPlayerSiteLiveTests/*|-only-testing:FileManagerTests/NativeDownloadLargeSiteLiveTests|-only-testing:FileManagerTests/NativeDownloadLargeSiteLiveTests/*) ;;
+      *) matrixOnly=0 ;;
+    esac
+  done
+  if [ "$matrixOnly" = 1 ]; then
+    each=420; all=$((expected * 420 + 120)); [ "$all" -le 3600 ] || all=3600
+  fi
+  tests build/Units.xcresult "$each" "$all" "${filters[@]}" -skip-testing:FileManagerTests/DetectionTests/testChallengeScriptsRunInWebKit 2>&1 | tee build/units/xcodebuild.log | grep -E "Test (Case|Suite).*(passed|failed)|error:|\*\* "
   status=${PIPESTATUS[0]}; again units "$status" build/units/xcodebuild.log; [ "$status" = 0 ] || crashes build/units; record_summary build/Units.xcresult build/units "$expected" || { [ "$status" != 0 ] || status=1; }
   exit "$status";;
 walk)

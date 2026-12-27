@@ -95,6 +95,12 @@ struct NativeHLSSite {
         let b = NativeDownloadBench(); defer { b.close() }; b.center.change { $0.askQuality = true }
         print("NATIVE_SITE_BEGIN | \(c.id) | \(c.page.absoluteString)")
         let (source, route) = try await select(c,b)
+        try await finish(c, b, source: source, route: route)
+    }
+
+    // Shared only after a real live selection: the shipping chooser and completion checks
+    // are identical for embedded player discoveries and explicit links on reference pages.
+    static func finish(_ c: NativeHLSSite, _ b: NativeDownloadBench, source: URL, route: String) async throws {
         print("NATIVE_SITE_SELECTED | \(c.id) | \(route) | \(source.absoluteString)")
         let request = try XCTUnwrap(b.browser.streamRequest, "Native HLS chooser did not open")
         let stream = try await b.browser.inspectStream(request), opt = stream.options
