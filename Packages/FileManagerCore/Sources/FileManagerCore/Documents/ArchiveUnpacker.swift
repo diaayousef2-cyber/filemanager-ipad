@@ -37,6 +37,7 @@ public final class ArchiveUnpacker {
     public private(set) var broken = false
     private let output: URL?
     private let progress: ((Int64) -> Void)?
+    private let expansionLimit: Int64
     private var names = Set<String>(), expanded: Int64 = 0, total: Int64 = 0
     private var headers = 0
     private var open: (handle: FileHandle, target: URL, item: ArchiveItem, written: Int64)?
@@ -44,7 +45,12 @@ public final class ArchiveUnpacker {
     /// - Parameters:
     ///   - output: an empty folder; nil only lists.
     ///   - progress: hears of the bytes written.
-    public init(output: URL?, progress: ((Int64) -> Void)? = nil) { self.output = output; self.progress = progress }
+    public convenience init(output: URL?, progress: ((Int64) -> Void)? = nil) {
+        self.init(output: output, expansionLimit: 1 << 41, progress: progress)
+    }
+    init(output: URL?, expansionLimit: Int64, progress: ((Int64) -> Void)? = nil) {
+        self.output = output; self.expansionLimit = max(0, expansionLimit); self.progress = progress
+    }
     deinit { try? open?.handle.close() }
 
     /// What a Mac packs beside the files for itself.
@@ -78,9 +84,8 @@ public final class ArchiveUnpacker {
             path = PublicPath.join(folder, free); names.insert(FileNaming.key(path))
         }
         if let size = item.size {
-            guard size >= 0, size <= 1 << 40 else { throw FMError.tooLarge }
+            guard size >= 0, size <= 1 << 40, size <= expansionLimit - expanded else { throw FMError.tooLarge }
             expanded += size
-            guard expanded <= 1 << 41 else { throw FMError.tooLarge }
         }
         members.append(ArchiveMember(path: path, size: item.size, folder: false))
         guard let output else { return false }
@@ -95,8 +100,12 @@ public final class ArchiveUnpacker {
         try Task.checkCancellation()
         let length = Int64(data.count)
         guard let entry = open, offset >= entry.written, offset <= entry.item.size ?? 1 << 40, length <= (entry.item.size ?? 1 << 40) - offset else { throw FMError.invalidData }
+        // Some streams have no length in their headers. Their logical growth, including
+        // sparse gaps, shares the same archive-wide allowance as sizes known at begin.
+        let end = offset + length, extra = entry.item.size == nil ? end - entry.written : 0
+        guard extra <= expansionLimit - expanded else { throw FMError.tooLarge }
         try entry.handle.seek(toOffset: UInt64(offset)); try entry.handle.write(contentsOf: data)
-        open?.written = offset + length; total += length
+        open?.written = end; expanded += extra; total += length
         progress?(total)
     }
     /// The entry has ended.

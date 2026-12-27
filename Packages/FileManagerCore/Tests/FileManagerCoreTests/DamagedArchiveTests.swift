@@ -3,6 +3,27 @@ import XCTest
 
 /// What can be saved of a damaged archive, and what it is called.
 final class DamagedArchiveTests: XCTestCase {
+    func testKnownAndStreamingMembersShareOneLogicalExpansionBudget() throws {
+        let fm = FileManager.default, root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let sink = ArchiveUnpacker(output: root, expansionLimit: 12)
+        func begin(_ name: String, _ size: Int64?) throws -> Bool {
+            try sink.begin(ArchiveItem(path: name, size: size, folder: false, ordinary: true))
+        }
+        XCTAssertTrue(try begin("declared", 4))
+        try sink.write(Data([1, 2, 3, 4]), at: 0); try sink.finish()
+        XCTAssertTrue(try begin("stream", nil))
+        try sink.write(Data([5]), at: 2); try sink.write(Data([6, 7]), at: 3); try sink.finish()
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("stream")), Data([0, 0, 5, 6, 7]))
+        // Four more declared bytes will not fit; refusing them must not consume the final three.
+        XCTAssertThrowsError(try begin("does-not-fit", 4)) { XCTAssertEqual($0 as? FMError, .tooLarge) }
+        XCTAssertTrue(try begin("last", nil))
+        XCTAssertThrowsError(try sink.write(Data([8]), at: 3)) { XCTAssertEqual($0 as? FMError, .tooLarge) }
+        try sink.write(Data([8, 9, 10]), at: 0); try sink.finish()
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("last")), Data([8, 9, 10]))
+        XCTAssertFalse(fm.fileExists(atPath: root.appendingPathComponent("does-not-fit").path))
+    }
     private struct Numbers: RandomNumberGenerator {
         var state: UInt64
         mutating func next() -> UInt64 { state &+= 0x9E37_79B9_7F4A_7C15; var z = state; z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9; z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB; return z ^ (z >> 31) }
