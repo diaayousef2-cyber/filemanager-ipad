@@ -131,7 +131,7 @@ struct BrowserTabStrip: View {
         // A fine line between two tabs that have no plate of their own, as they lie now: while one is carried, also on both
         // sides of the place kept for it.
         func plate(_ place: Int) -> Bool { visible.contains(tabs[place].id) && (place != carried || lift.away) }
-        let before = neighbour(index, -1, carried: carried, count: tabs.count), next = neighbour(index, 1, carried: carried, count: tabs.count)
+        let before = Self.neighbour(index, -1, carried: carried, slot: lift.slot, count: tabs.count), next = Self.neighbour(index, 1, carried: carried, slot: lift.slot, count: tabs.count)
         let parted = !plate(index) && before.map { !plate($0) } == true, after = !plate(index) && next.map { !plate($0) } == true
         return StripSlot(layout: layout, index: index, scrolled: open ? scrolled : nil) { small in
             BrowserTabChip(model, tab: tab, small: small, reveal: { show(layout) }) { lift.handle($0, model: model) }
@@ -158,11 +158,23 @@ struct BrowserTabStrip: View {
     }
 
     /// The tab beside this one, the carried one counted where it would go.
-    private func neighbour(_ index: Int, _ step: Int, carried: Int?, count: Int) -> Int? {
-        var order = Array(0..<count)
-        if let carried, let slot = lift.slot, order.indices.contains(carried), order.indices.contains(slot) { order.insert(order.remove(at: carried), at: slot) }
-        guard let place = order.firstIndex(of: index), order.indices.contains(place + step) else { return nil }
-        return order[place + step]
+    static func neighbour(_ index: Int, _ step: Int, carried: Int?, slot: Int?, count: Int) -> Int? {
+        let indices = 0..<count
+        guard indices.contains(index), step == -1 || step == 1 else { return nil }
+        // Only the carried tab and the interval it passes change places. Applying the same
+        // operation in reverse maps the visual neighbour back to the original tab index.
+        func moved(_ value: Int, from: Int, to: Int) -> Int {
+            if value == from { return to }
+            if from < value && value <= to { return value - 1 }
+            if to <= value && value < from { return value + 1 }
+            return value
+        }
+        guard let carried, let slot, indices.contains(carried), indices.contains(slot), carried != slot else {
+            let next = index + step
+            return indices.contains(next) ? next : nil
+        }
+        let next = moved(index, from: carried, to: slot) + step
+        return indices.contains(next) ? moved(next, from: slot, to: carried) : nil
     }
 
     /// The other tabs make room where the carried one would go.

@@ -92,6 +92,28 @@ import FileManagerCore
         XCTAssertEqual(model.scopeSettings(scope, privately: false), saved)
     }
 
+    func testTabStripDividerNeighboursMatchTheReorderedRow() {
+        for count in [0, 1, 2, 7, BrowserModel.tabLimit] {
+            let indices = 0..<count
+            let candidates: [Int?] = [nil, -1] + Array(indices).map { Optional($0) } + [count]
+            for carried in candidates {
+                for slot in candidates {
+                    var order = Array(indices)
+                    if let carried, let slot, indices.contains(carried), indices.contains(slot) {
+                        order.insert(order.remove(at: carried), at: slot)
+                    }
+                    for (place, index) in order.enumerated() {
+                        for step in [-1, 1] {
+                            let wanted = order.indices.contains(place + step) ? order[place + step] : nil
+                            XCTAssertEqual(BrowserTabStrip.neighbour(index, step, carried: carried, slot: slot, count: count), wanted)
+                        }
+                    }
+                }
+            }
+            XCTAssertNil(BrowserTabStrip.neighbour(count, -1, carried: nil, slot: nil, count: count))
+        }
+    }
+
     func testTabDriftStopsAtBoundsAndReleasesWhenTheStripDisappears() async throws {
         let lift = TabLift(), ruler = lift.ruler
         ruler.layout = BrowserTabStripLayout(count: 10, selected: 0, viewport: 320)
