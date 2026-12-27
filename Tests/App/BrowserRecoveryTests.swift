@@ -151,10 +151,21 @@ import FileManagerCore
     }
 
     @MainActor private final class Gate {
-        var entered = false
-        var continuation: CheckedContinuation<Void, Never>?
-        func hold() async { entered = true; await withCheckedContinuation { continuation = $0 } }
-        func open() { continuation?.resume(); continuation = nil }
+        private(set) var entered = false
+        private var opened = false
+        private var continuation: CheckedContinuation<Void, Never>?
+        func hold() async {
+            entered = true
+            await withCheckedContinuation { waiter in
+                if opened { waiter.resume() } else { continuation = waiter }
+            }
+        }
+        func open() {
+            opened = true
+            let waiter = continuation
+            continuation = nil
+            waiter?.resume()
+        }
     }
 
     func testWebpageCaptureCannotFinishAfterSameURLReload() async throws {

@@ -480,14 +480,32 @@ import FileManagerCore
 
     func testLockCancelsConflictWaitingBetweenTwoAlerts() async throws {
         let model = AppModel.testing(root); await model.start(); try await model.openTestVault()
-        let first = Task { await model.askConflict(names: ["first"], folder: "Private Library", verb: "copy") }
-        while model.conflict == nil { await Task.yield() }
-        let second = Task { await model.askConflict(names: ["second"], folder: "Private Library", verb: "move") }
-        while model.conflictQueue.isEmpty { await Task.yield() }
+        func appeared(_ condition: () -> Bool) async throws -> Bool {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !condition() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            return condition()
+        }
+        defer { model.dropConflicts() }
+        let firstDone = expectation(description: "first answer returned"), secondDone = expectation(description: "queued conflict cancelled")
+        var former: ConflictPolicy?, pending: ConflictPolicy?
+        let first = Task {
+            guard !Task.isCancelled else { return }
+            former = await model.askConflict(names: ["first"], folder: "Private Library", verb: "copy")
+            firstDone.fulfill()
+        }
+        defer { first.cancel() }
+        guard try await appeared({ model.conflict != nil }) else { return XCTFail("First conflict never appeared") }
+        let second = Task {
+            guard !Task.isCancelled else { return }
+            pending = await model.askConflict(names: ["second"], folder: "Private Library", verb: "move")
+            secondDone.fulfill()
+        }
+        defer { second.cancel() }
+        guard try await appeared({ !model.conflictQueue.isEmpty }) else { return XCTFail("Second conflict was never queued") }
         model.answerConflict(.keepBoth)
         XCTAssertNotNil(model.conflictPresentation)
         model.lock()
-        let former = await first.value, pending = await second.value
+        await fulfillment(of: [firstDone, secondDone], timeout: 5)
         if case .keepBoth? = former {} else { XCTFail("The first answer was lost") }
         XCTAssertNil(pending)
         XCTAssertNil(model.conflict); XCTAssertTrue(model.conflictQueue.isEmpty); XCTAssertNil(model.conflictPresentation)
