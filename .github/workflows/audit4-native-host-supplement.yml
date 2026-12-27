@@ -1,0 +1,32 @@
+name: Native publisher compatibility supplemental five
+on:
+  push:
+    branches: ['bench/audit4-native-host-supplement']
+permissions:
+  contents: read
+concurrency:
+  group: audit4-native-host-supplement
+  cancel-in-progress: true
+jobs:
+  native-supplement:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host test tools
+        run: apt-get update && apt-get install -y python3 python3-pip clang curl ffmpeg git
+      - name: Verify five supplemental eligible publisher video-only sources
+        env:
+          FM_NATIVE_DOWNLOAD_LIVE: '1'
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 Tests/Tooling/NativeHostSupplement/run.py --root "$GITHUB_WORKSPACE" --evidence "$RUNNER_TEMP/native-host-supplement" --jobs 2 --build-jobs 3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-host-supplement-evidence
+          path: ${{ runner.temp }}/native-host-supplement
+          if-no-files-found: warn
