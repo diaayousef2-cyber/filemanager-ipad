@@ -71,6 +71,9 @@ import FileManagerCore
         _ = try await model.publicStore.save(Data("a".utf8), named: "Needle A.txt", in: "Projects")
         _ = try await model.publicStore.save(Data("b".utf8), named: "Needle B.txt", in: "Documents")
         let listing = LibraryListing(model: model, mode: .multiple, isPrivate: false)
+        let defaults = UserDefaults.standard, previousSort = defaults.string(forKey: "pickerSort")
+        defer { listing.stop(); defaults.set(previousSort, forKey: "pickerSort") }
+        listing.sort = .name
         listing.start()
         try await untilLoaded(listing)
         XCTAssertTrue(listing.items.contains { $0.name == "Projects" })
@@ -79,8 +82,10 @@ import FileManagerCore
         // Same main-actor turn: the debounced read has not started when sort changes.
         listing.ascending = false
         try await untilLoaded(listing)
-        XCTAssertEqual(Set(listing.items.map(\.name)), Set(["Needle A.txt", "Needle B.txt"]))
-        listing.stop()
+        XCTAssertEqual(listing.items.map(\.name), ["Needle B.txt", "Needle A.txt"])
+        listing.ascending = true
+        try await untilLoaded(listing)
+        XCTAssertEqual(listing.items.map(\.name), ["Needle A.txt", "Needle B.txt"])
     }
 
     func testMixedAlbumRemovalWaitsForConfirmationAndUndoesAsOneEdit() async throws {

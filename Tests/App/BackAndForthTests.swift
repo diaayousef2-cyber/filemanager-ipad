@@ -69,10 +69,10 @@ import FileManagerCore
         let url = try await movie(frames: 40), asset = AVURLAsset(url: url), room = BackwardRoom(bytes: 64 * 1_048_576)
         let length = try await asset.load(.duration).seconds
         let original = try await pictures(asset)
-        XCTAssertEqual(original.count, 40)
+        guard original.count == 40 else { return XCTFail("Expected 40 source pictures, got \(original.count)") }
         let copy = try await BackwardMaker.make(asset, from: 0, to: length, room: room)
         let made = try await pictures(copy.movie.asset)
-        XCTAssertEqual(made.count, 39, "all but the last picture")
+        guard made.count == 39 else { return XCTFail("Expected all but the last picture (39), got \(made.count)") }
         for (index, picture) in made.enumerated() {
             XCTAssertEqual(picture.red, original[38 - index].red, accuracy: 4, "picture \(index)")
             XCTAssertEqual(picture.at, Double(index) / 12, accuracy: 0.001)
@@ -122,7 +122,8 @@ import FileManagerCore
                     last = now; low = min(low, now); high = max(high, now)
                 }
             }
-            return (turns, still, low...high)
+            // A freeze that lasts through the end has no subsequent frame to close the interval.
+            return (turns, max(still, CACurrentMediaTime() - moved), low...high)
         }
         let whole = try await follow(7)
         XCTAssertTrue((2...4).contains(whole.turns), "\(whole.turns) turns"); XCTAssertLessThan(whole.still, 0.3)
