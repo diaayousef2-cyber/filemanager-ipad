@@ -81,6 +81,18 @@ final class FramedCaptionTests: XCTestCase {
         XCTAssertNil(try FramedCaptions.document(DataByteSource(Data()), hls: false, shifts: [:]))
     }
 
+    func testUTF16TTMLUsesTheXMLReaderForStandaloneAndFramedCaptions() throws {
+        let xml = "<tt><body><p begin=\"2s\" end=\"3s\">ملك 🍋</p></body></tt>"
+        for (encoding, bom) in [(String.Encoding.utf16LittleEndian, Data([0xff, 0xfe])),
+                                (String.Encoding.utf16BigEndian, Data([0xfe, 0xff]))] {
+            let bytes = bom + (try XCTUnwrap(xml.data(using: encoding)))
+            let standalone = try XCTUnwrap(SubtitleMerge.standalone(bytes, automatic: false))
+            XCTAssertTrue(standalone.contains("00:00:02.000 --> 00:00:03.000\nملك 🍋"))
+            let framed = try XCTUnwrap(FramedCaptions.document(DataByteSource(header(bytes, region: 3)), hls: false, shifts: [3: 4]))
+            XCTAssertTrue(framed.contains("00:00:06.000 --> 00:00:07.000\nملك 🍋"))
+        }
+    }
+
     func testSRTUTF16AndMalformedLaterBlockAreNotSilentlyReplaced() throws {
         let input = "1\r\n00:00:01,000 --> 00:00:02,000\r\nملك 🍋\r\n"
         let utf16 = Data([0xff,0xfe]) + (try XCTUnwrap(input.data(using: .utf16LittleEndian)))

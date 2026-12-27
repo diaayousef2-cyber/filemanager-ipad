@@ -122,7 +122,10 @@ public enum SubtitleMerge {
             if utf16 { text = String(data: payload, encoding: .utf16) }
             else { text = String(data: payload, encoding: .utf8) }
             guard let text else { throw FMError.invalidData }
-            if kind == .other, text.prefix(256).trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<?xml") {
+            // The UTF-16 BOM can look like packed audio or an unknown binary type. Once the
+            // text is decoded, use its XML opening rather than that original byte classification.
+            let opening = text.prefix(256).drop(while: \.isWhitespace)
+            if (utf16 && opening.hasPrefix("<")) || (kind == .other && opening.hasPrefix("<?xml")) {
                 try checkedTTML(payload, offset: hls ? 0 : (shifts[region] ?? shifts[0] ?? 0)).forEach(yield)
             } else {
                 try enumerateVTT(text, region: region, shifts: shifts, mapped: hls, checked: true) { cue in try yield(cue); return true }
