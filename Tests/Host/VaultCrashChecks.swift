@@ -315,9 +315,10 @@ extension VaultChecks {
             }
             return found
         }
-        func shape(_ picture: Picture) -> [String] {
-            picture.records.values.map { item in "\(item.name) \(item.trashed != nil) " + Checksum.sha256(picture.data[item.storageID] ?? Data()).prefix(6).base64EncodedString() }.sorted()
+        func row(_ item: LibraryItem, in picture: Picture) -> String {
+            "\(item.folder ? "folder" : "file") \(item.name) \(item.trashed != nil) " + Checksum.sha256(picture.data[item.storageID] ?? Data()).prefix(6).base64EncodedString()
         }
+        func shape(_ picture: Picture) -> [String] { picture.records.values.map { row($0, in: picture) }.sorted() }
         let moves: [Operation] = [
             Operation(name: "move in", atomic: false) { store, p in
                 let id = try await store.planIntoVault(["one.txt", "Album"], publicRoot: p.documents, parent: p.id("folder"), copy: false, destination: "Folder")
@@ -371,19 +372,25 @@ extension VaultChecks {
                         let end = try await Picture.of(next), there = files(ill)
                         if shape(end) != shape(before) || failure == nil {
                             // An empty folder stays when the end came between making its public one and noting which it is.
-                            var kept = shape(end)
-                            for name in Set(shape(after)) { if let index = kept.firstIndex(of: name) { kept.remove(at: index) } }
-                            let folders = Set(before.records.values.filter(\.folder).map(\.name))
-                            let excused = failure != nil && ending != .fullDisk && kept.allSatisfy { row in folders.contains { row.hasPrefix($0 + " false ") } }
+                            let expected = shape(after), actual = shape(end)
+                            var kept = actual
+                            // Consume each expected occurrence once. Missing rows are never excused as leftovers.
+                            let hasExpected = expected.allSatisfy { row in
+                                guard let index = kept.firstIndex(of: row) else { return false }
+                                kept.remove(at: index)
+                                return true
+                            }
+                            let folders = Set(before.records.values.filter { $0.folder && $0.trashed == nil }.map { row($0, in: before) })
+                            let excused = hasExpected && failure != nil && ending != .fullDisk && kept.allSatisfy(folders.contains)
                             if excused, !kept.isEmpty { emptyFolders += 1 }
                             // A cut in the middle of the last record: what it had set aside comes back into "Recovered Files", and the library says so.
                             let own = Set(before.data.values), recovered = Set(end.records.values.filter { $0.folder && $0.name == "Recovered Files" }.map(\.id))
                             let extras = end.records.values.filter { recovered.contains($0.id) || $0.parent.map(recovered.contains) == true }
-                            let rescued = ending == .power && repair != nil && !recovered.isEmpty
-                                && kept.count == extras.count && shape(end).count == shape(after).count + extras.count
+                            let rescued = hasExpected && ending == .power && repair != nil && !recovered.isEmpty
+                                && kept == extras.map { row($0, in: end) }.sorted()
                                 && extras.allSatisfy { $0.folder || end.data[$0.storageID].map(own.contains) == true }
                             if rescued { print("TRANSFER_RESCUED \(label): \(String(describing: repair))") }
-                            expect(shape(end) == shape(after) || excused || rescued, label + ": the library ends as it should: \(Set(shape(end)).symmetricDifference(shape(after)))")
+                            expect(actual == expected || excused || rescued, label + ": the library ends as it should; expected \(expected), found \(actual)")
                             // After a power cut a removed original may be back, as another file than the planned one: it stays.
                             let extra = there.filter { moved[$0.key] != $0.value }
                             expect(moved.allSatisfy { there[$0.key] == $0.value } && (extra.isEmpty || ending == .power && extra.allSatisfy { outside[$0.key] == $0.value }),
