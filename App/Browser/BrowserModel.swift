@@ -61,7 +61,7 @@ import FileManagerCore
     var batchTimer: Task<Void, Never>?
     var landingTimer: Task<Void, Never>?
     /// "My Filters" as they are being written, until they are saved: leaving the page loses nothing.
-    var filtersDraft: String?
+    var filtersDraft: ShieldFiltersDraft?
     /// The iPad's dark mode, which pages set to match the iPad follow.
     var systemDark = UITraitCollection.current.userInterfaceStyle == .dark
     var interactionStates: [UUID: Any] = [:]

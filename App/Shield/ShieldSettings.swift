@@ -110,3 +110,17 @@ struct ShieldUserCompile: Equatable, Sendable {
     var exceptions: [String] = []
     var shown: [String: String] = [:]
 }
+
+/// A window's unsaved text and the saved version it started editing. Never persisted or shared.
+struct ShieldFiltersDraft: Equatable {
+    private(set) var base: String
+    var text: String
+
+    init(saved: String) { base = saved; text = saved }
+    var edited: Bool { text != base }
+    func conflicts(with saved: String) -> Bool { edited && saved != base && saved != text }
+
+    mutating func observe(saved: String) {
+        if !edited || text == saved { self = Self(saved: saved) }
+    }
+}

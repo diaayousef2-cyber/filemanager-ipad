@@ -90,7 +90,12 @@ extension BrowserModel {
     }
 
     /// Saves "My Filters" (bounded) and compiles it with the lists.
-    @discardableResult func setMyFilters(_ text: String) -> Bool {
+    @discardableResult func setMyFilters(_ text: String, replacing expected: String? = nil) -> Bool {
+        guard browsingAvailable else { return false }
+        if let expected, preferences.shield.myFilters != expected, preferences.shield.myFilters != text {
+            error = "Filters changed in another window. Your draft is still here."
+            return false
+        }
         guard text.utf8.count <= ShieldSettings.maximumMyFilters else {
             error = "Your filters exceed 256 KB. Shorten them before saving; the existing filters have not changed."
             return false

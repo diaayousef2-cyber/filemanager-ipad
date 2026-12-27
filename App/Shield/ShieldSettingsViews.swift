@@ -106,16 +106,19 @@ struct ShieldDefaultsView: View {
 /// The person's own filters in uBlock Origin / Adblock Plus syntax, checked before saving.
 struct ShieldMyFiltersView: View {
     @ObservedObject var model: BrowserModel
-    @State private var text = ""
+    @State private var draft = ShieldFiltersDraft(saved: "")
     @State private var loaded = false
     @State private var check: ShieldStatistics?
+    @State private var question: Confirmation?
     @FocusState private var focused: Bool
+    private var text: String { draft.text }
 
     var body: some View {
+        let saved = model.preferences.shield.myFilters, conflict = draft.conflicts(with: saved)
         BrowserSettingsForm("My Filters", tint: BrowserSettingsPage.shields.tint) {
             BrowserPanelError(model: model)
             Section {
-                TextEditor(text: $text)
+                TextEditor(text: $draft.text)
                     .font(.footnote.monospaced())
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                     .frame(minHeight: 280)
@@ -132,19 +135,30 @@ struct ShieldMyFiltersView: View {
             if text.utf8.count > ShieldSettings.maximumMyFilters {
                 Section { NoticeBanner("Filter text is too long", detail: "Shorten it to 256 KB before saving. Your existing filters are unchanged.", symbol: "text.badge.minus", tone: .warning) }
             }
+            if conflict {
+                Section { NoticeBanner("Filters changed in another window", detail: "Your draft is intact. Choose which version to keep.", symbol: "square.on.square", tone: .warning) }
+            }
             Section {
-                Button { if model.setMyFilters(text) { focused = false; model.filtersDraft = nil; Haptics.success() } } label: { RowLabel("Save and Apply", symbol: "checkmark") }
-                    .disabled(text == model.preferences.shield.myFilters || text.utf8.count > ShieldSettings.maximumMyFilters)
+                Button(action: requestSave) { RowLabel(conflict ? "Replace Saved Filters…" : "Save and Apply", symbol: "checkmark") }
+                    .disabled(!draft.edited || text == saved || text.utf8.count > ShieldSettings.maximumMyFilters)
                     .accessibilityIdentifier("shield.myFilters.save")
-                Button { text = model.preferences.shield.myFilters } label: { RowLabel("Revert", symbol: "arrow.uturn.backward", destructive: true) }
-                    .disabled(text == model.preferences.shield.myFilters)
+                Button { draft = ShieldFiltersDraft(saved: model.preferences.shield.myFilters) } label: { RowLabel(conflict ? "Use Latest Saved Filters" : "Revert", symbol: "arrow.uturn.backward", destructive: true) }
+                    .disabled(!draft.edited || text == saved)
             } footer: {
                 Text("Saving compiles your filters with the lists in the background; open pages pick them up when they reload.")
             }
         }
+        .confirmation($question)
         .motion(value: check?.networkRules)
-        .onAppear { if !loaded { text = model.filtersDraft ?? model.preferences.shield.myFilters; loaded = true } }
-        .onChange(of: text) { _, now in model.filtersDraft = now == model.preferences.shield.myFilters ? nil : now }
+        .onAppear {
+            guard !loaded else { return }
+            draft = model.filtersDraft ?? ShieldFiltersDraft(saved: saved)
+            draft.observe(saved: saved)
+            loaded = true
+        }
+        .onChange(of: saved) { _, value in if loaded { draft.observe(saved: value) } }
+        .onChange(of: draft) { _, _ in keepDraft() }
+        .onDisappear { keepDraft() }
         .task(id: text) {
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled else { return }
@@ -153,5 +167,28 @@ struct ShieldMyFiltersView: View {
             let parsed = await Task.detached(priority: .utility) { BrowserShield.check(myFilters: snapshot) }.value
             if !Task.isCancelled { check = parsed }
         }
+    }
+
+    private func keepDraft() {
+        guard loaded, model.browsingAvailable else { return }
+        model.filtersDraft = draft.edited ? draft : nil
+    }
+
+    private func requestSave() {
+        let current = model.preferences.shield.myFilters
+        draft.observe(saved: current)
+        guard draft.edited else { return }
+        if draft.conflicts(with: current) {
+            let proposed = draft
+            question = Confirmation("Replace the newer filters?", message: "Your draft will replace the version saved in the other window.", action: "Replace") {
+                if draft == proposed { save(proposed.text, replacing: current) }
+            }
+        } else { save(text, replacing: draft.base) }
+    }
+
+    private func save(_ value: String, replacing base: String) {
+        guard model.setMyFilters(value, replacing: base) else { keepDraft(); return }
+        draft = ShieldFiltersDraft(saved: value)
+        focused = false; model.filtersDraft = nil; Haptics.success()
     }
 }
