@@ -75,8 +75,10 @@ final class RemuxTests: XCTestCase {
             let result = try await decode(url)
             XCTAssertEqual(result.frames, Int(seconds * 30), folder)
             XCTAssertEqual(result.duration, seconds, accuracy: 0.15, folder)
-            XCTAssertGreaterThan(result.audio, Int(seconds - 0.2) * 48_000 - 48_000, folder)
-            XCTAssertEqual(result.starts.max() ?? 1, 0, accuracy: 0.05, folder)
+            // These fixtures contain a 48 kHz tone for their full duration. Measure in seconds
+            // before applying the tolerance so rounding cannot hide two seconds of missing audio.
+            XCTAssertEqual(Double(result.audio) / 48_000, seconds, accuracy: 0.2, folder)
+            for start in result.starts { XCTAssertEqual(start, 0, accuracy: 0.05, folder) }
         }
     }
 
