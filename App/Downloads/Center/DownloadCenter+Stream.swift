@@ -4,7 +4,7 @@ import FileManagerCore
 // Video and sound that comes in pieces: planning, downloading, and joining it into one file.
 extension DownloadCenter {
     func runStream(_ record: inout DownloadRecord, id: UUID, token: UUID, http: TransferHTTP, privately: Bool,
-                   picked: (ExtractedVideo, ExtractedPicks)?) async throws -> Saved {
+                   picked: (ExtractedVideo, ExtractedPicks)?, dataIssue: inout String?) async throws -> Saved {
         var spools: [TransferSpool]?
         defer { spools?.forEach { $0.close() } }
         if record.finalForm == nil, record.partial != true, record.plan == nil || record.stream == nil || record.replan {
@@ -14,7 +14,11 @@ extension DownloadCenter {
                 selection = record.selection ?? StreamSelection(video: nil)
                 plan = try await StreamInspector.plan(picked.0, picks: picked.1, source: record.source, http: http)
             } else {
-                (plan, selection) = try await planManifest(record, http: http)
+                do { (plan, selection) = try await planManifest(record, http: http) }
+                catch {
+                    if error as? FMError == .invalidData { dataIssue = "The stream’s playlist or byte ranges could not be read." }
+                    throw error
+                }
             }
             // Never splice a different resource onto durable bytes. Even an explicit
             // replacement link only authorizes inspection, not erasing a partial.
@@ -93,6 +97,7 @@ extension DownloadCenter {
             } catch {
                 let (newPlan, newProgress) = transfer.snapshot
                 record.plan = newPlan; record.stream = newProgress
+                if error as? FMError == .invalidData { dataIssue = "The media data or saved parts were inconsistent during download." }
                 throw error
             }
             commit(record)
@@ -108,7 +113,11 @@ extension DownloadCenter {
         }
         record = Self.merge(record, into: records[id])
         update(id) { $0.state = .finishing; $0.speed = 0; $0.connections = 0; $0.fraction = nil; $0.detail = "Saving as one video…" }
-        return try await finishStream(&record, spools: spools, id: id, http: http, privately: privately)
+        do { return try await finishStream(&record, spools: spools, id: id, http: http, privately: privately) }
+        catch {
+            if error as? FMError == .invalidData { dataIssue = "The downloaded media could not be joined or saved as a complete file." }
+            throw error
+        }
     }
 
     /// Sampling the counter here avoids a MainActor hop per spool read and any progress writes.

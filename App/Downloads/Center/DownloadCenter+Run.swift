@@ -50,6 +50,8 @@ extension DownloadCenter {
         let before = Self.savedBytes(in: record)
         let writer = writer
         let keep = RunningRecord(record) { writer.save($0, privately: privately) }
+        // Only for presenting a terminal error. Recovery always receives the original error.
+        var streamDataIssue: String?
         live[id] = keep
         defer { if live[id] === keep { live[id] = nil } }
         do {
@@ -112,7 +114,7 @@ extension DownloadCenter {
                     }
                 }
                 if record.capture != nil, saved == nil { saved = try await runCapture(&record, id: id, token: token, http: http, privately: privately) }
-                if record.kind == .stream, saved == nil { saved = try await runStream(&record, id: id, token: token, http: http, privately: privately, picked: picked) }
+                if record.kind == .stream, saved == nil { saved = try await runStream(&record, id: id, token: token, http: http, privately: privately, picked: picked, dataIssue: &streamDataIssue) }
                 guard let saved else { throw FMError.invalidData }
                 if let captions = record.captions { try await saveCaptions(captions, beside: saved, transfer: id, http: http, privately: privately) }
                 try await complete(id, record: &record, saved: saved, privately: privately)
@@ -130,7 +132,7 @@ extension DownloadCenter {
             if records[id] != nil {
                 records[id] = Self.merge(record, into: records[id])
                 if let link = newLinks[id] { records[id]?.asked = record.asked ?? record.source; records[id]?.source = link; if record.kind == .file { records[id]?.file?.relink(link) } else { records[id]?.replan = true } }
-                fail(id, error: error, progressed: after > before)
+                fail(id, error: error, progressed: after > before, streamDataIssue: record.extraction == nil && record.capture == nil ? streamDataIssue : nil)
             }
         }
         newLinks[id] = nil
@@ -264,7 +266,7 @@ extension DownloadCenter {
         return result
     }
 
-    private func fail(_ id: UUID, error: Error, progressed: Bool) {
+    private func fail(_ id: UUID, error: Error, progressed: Bool, streamDataIssue: String?) {
         guard var record = records[id] else { return }
         let cancelled = error is CancellationError || Task.isCancelled
         let again = fromZero.contains(id), link = linkTries[id]
@@ -305,7 +307,7 @@ extension DownloadCenter {
             let login = record.wantsLogin == true
             update(id) { $0.state = .expired; $0.speed = 0; $0.wantsLogin = login }
         } else {
-            let message = TransferProblem.isStorageFull(error) ? (error as? StorageFull ?? StorageFull()).localizedDescription : FileJob.message(error)
+            let message = TransferProblem.isStorageFull(error) ? (error as? StorageFull ?? StorageFull()).localizedDescription : (streamDataIssue ?? FileJob.message(error))
             record.failure = message
             let gone = error is StreamPieceMissing || error is CaptureIncomplete, sum = error is WrongChecksum
             update(id) { $0.state = .failed(message); $0.speed = 0; $0.connections = 0; $0.missingParts = gone; $0.wrongSum = sum }

@@ -50,6 +50,13 @@ import FileManagerCore
     func testLongDASHWithUnknownRangeTotalDownloadsAndDecodesTheLastSecond() async throws {
         try await long("movie.mpd", stream: true)
     }
+    func testWrongProbeRangeReportsTheStreamStageRatherThanABackupError() async throws {
+        let bench = NativeDownloadBench(); defer { bench.close() }
+        let id = bench.center.enqueue(.init(url: base.appendingPathComponent("wrong-range.mpd"), kind: .stream, mediaIntent: true))
+        try await bench.center.settle()
+        let item = try XCTUnwrap(bench.center.item(id))
+        XCTAssertEqual(item.state, .failed("The stream’s playlist or byte ranges could not be read."))
+    }
     func testExpiredFirstManifestFindsThePublishersNewLinkBeforeAnyBytes() async throws {
         let bench = NativeDownloadBench(); defer { bench.close() }
         let old = URL(string: "renewed.m3u8?token=old", relativeTo: base)!.absoluteURL

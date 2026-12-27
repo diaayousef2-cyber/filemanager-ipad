@@ -127,8 +127,13 @@ class Handler(SimpleHTTPRequestHandler):
             if parse_qs(query).get("token") != ["fresh"]:
                 return self.send_fixture(b"removed", "text/plain", head, status=404, allow_ranges=False)
             return self.send_fixture(b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n/Streams/a10/h264ts/s000.ts\n#EXT-X-ENDLIST\n", "application/vnd.apple.mpegurl", head)
-        if name == "movie.mpd":
-            body = f'''<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT{2*repeats}S" minBufferTime="PT2S"><Period><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="bars" bandwidth="150000" codecs="avc1.64000c" width="160" height="90"><BaseURL>unknown-total.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>'''
+        if name == "shifted.mp4":
+            # A genuinely wrong byte-zero probe must still fail, with a stream-specific explanation.
+            return self.send_fixture(b"x", "video/mp4", head, status=206, allow_ranges=False,
+                                     extra={"Content-Range": "bytes 1-1/*"})
+        if name in ("movie.mpd", "wrong-range.mpd"):
+            media = "shifted.mp4" if name == "wrong-range.mpd" else "unknown-total.mp4"
+            body = f'''<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT{2*repeats}S" minBufferTime="PT2S"><Period><AdaptationSet contentType="video" mimeType="video/mp4"><Representation id="bars" bandwidth="150000" codecs="avc1.64000c" width="160" height="90"><BaseURL>{media}</BaseURL></Representation></AdaptationSet></Period></MPD>'''
             return self.send_fixture(body.encode(), "application/dash+xml", head)
         if name not in ("movie.m3u8", "known.mp4", "unknown-total.mp4"):
             self.send_error(404); return True
