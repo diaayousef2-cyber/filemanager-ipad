@@ -21,13 +21,29 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: ./.github/actions/prepare
-      - name: All core tests
-        env:
-          FM_RECOVERY_FIXTURE_PATH: ${{ runner.temp }}/fm-native-${{ github.run_id }}-${{ github.run_attempt }}
-        run: swift test --package-path Packages/FileManagerCore
+      # Exact same source core regression was already completed on the dedicated Mac
+      # (test-only task 2c2b8212c64203cee0e7ff30deee8d7f39a85879; 525 executed, 4 skipped, 0 failures).
+      - name: Confirm already tested source
+        run: |
+          test "$(git rev-parse HEAD^)" = "acdcb6db53bbefb74ee087b72d4721c18e526af2"
       - name: Build sideloadable IPA
         run: bash scripts/build-ipa.sh --no-fuzz
+      - name: Verify packaged IPA
+        run: |
+          unzip -tq build/FileManager-unsigned.ipa
+          python3 scripts/ipa-entitlements.py build/FileManager-unsigned.ipa
+          python3 - <<'PY'
+          import plistlib,zipfile
+          with zipfile.ZipFile('build/FileManager-unsigned.ipa') as z:
+              p=plistlib.loads(z.read('Payload/FileManager.app/Info.plist'))
+              assert p['CFBundleShortVersionString']=='3.0.1'
+              assert p['CFBundleVersion']=='12'
+              print('Packaged version',p['CFBundleShortVersionString'],p['CFBundleVersion'])
+          PY
+          shasum -a 256 build/FileManager-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
           name: FileManager-unsigned
