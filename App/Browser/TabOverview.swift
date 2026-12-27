@@ -64,6 +64,10 @@ struct TabOverview: View {
         VStack(spacing: 0) {
             header
             groupBar
+            if let error = model.error {
+                NoticeBanner(error, symbol: "exclamationmark.circle", tone: .warning) { model.error = nil }
+                    .accessibilityIdentifier("browser.panelError")
+            }
             grid
         }
         .opacity(visible)
@@ -153,26 +157,37 @@ struct TabOverview: View {
     }
 
     /// Opens a tab: its card grows into the page.
-    private func open(_ id: UUID) { leave(from: frames.cards[id].map(CardMetrics.picture), to: id) { model.selectTab(id) } }
+    private func open(_ id: UUID) {
+        leave(from: frames.cards[id].map(CardMetrics.picture), to: id) {
+            model.selectTab(id)
+            return model.selectedTab == id
+        }
+    }
 
     private func openNew() {
         guard model.hasRoom, filter == nil || model.group(filter) != nil else { return }
         let group = filter
-        leave(from: frames.newTab, to: nil) { model.newTab(group: group) }
+        leave(from: frames.newTab, to: nil) {
+            let previous = model.selectedTab
+            model.newTab(group: group)
+            return model.selectedTab != previous
+        }
     }
 
     /// Back to the page that was open (or the one that took its place).
     private func finish() { open(model.selectedTab) }
 
-    private func leave(from card: CGRect?, to tab: UUID?, _ select: () -> Void) {
+    private func leave(from card: CGRect?, to tab: UUID?, _ select: () -> Bool) {
         guard !closing else { return }
-        closing = true
-        searching = false
         let picture = tab.flatMap { snapshots.full($0) }
         // The page under the overview changes at once, out of sight.
         var quiet = Transaction()
         quiet.disablesAnimations = true
-        withTransaction(quiet, select)
+        // A cross-window move can be busy, a search row stale, or a reopen at capacity.
+        // Keep the overview and its search alive when no navigation actually occurred.
+        guard withTransaction(quiet, select) else { return }
+        closing = true
+        searching = false
         let target = page(model.selectedTab)
         guard !reduceMotion, let card, card.height > 1, card.intersects(target.insetBy(dx: -80, dy: -80)) else {
             Design.Motion.run(Design.Motion.fade) { shown = 0; hero = nil } then: { close() }

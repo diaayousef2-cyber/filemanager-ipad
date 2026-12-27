@@ -293,9 +293,11 @@ extension BrowserModel {
     }
 
     /// Goes to a tab in any session.
-    func open(_ match: BrowserTabMatch) {
-        guard sessions.contains(where: { $0.id == match.session.id }) else { return }
-        switchSession(match.session.id)
+    @discardableResult func open(_ match: BrowserTabMatch) -> Bool {
+        guard browsingAvailable, let target = sessions.first(where: { $0.id == match.session.id }),
+              (target.incognito == true) == incognito, target.tabs.contains(where: { $0.id == match.tab.id }) else { return false }
+        switchSession(target.id)
         selectTab(match.tab.id)
+        return selectedSession == target.id && selectedTab == match.tab.id
     }
 }

@@ -221,6 +221,27 @@ import XCTest
         XCTAssertEqual(browser.activeTab.address, url.absoluteString)
     }
 
+    func testOpeningStaleSearchMatchDoesNotLeaveTheCurrentSession() throws {
+        let (browser, root) = try makeBrowser()
+        defer { browser.tearDown(); try? FileManager.default.removeItem(at: root) }
+        let first = browser.selectedSession, firstTab = browser.selectedTab
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:8765/ordinary-tab-search"))
+        browser.newSession("Other")
+        let other = browser.selectedSession
+        browser.newTab(url: url)
+        let stale = try XCTUnwrap(browser.findTabs("ordinary-tab-search").first)
+        browser.closeTab(stale.id)
+        browser.newTab(url: url)
+        let fresh = try XCTUnwrap(browser.findTabs("ordinary-tab-search").first)
+        browser.switchSession(first)
+        XCTAssertFalse(browser.open(stale))
+        XCTAssertEqual(browser.selectedSession, first)
+        XCTAssertEqual(browser.selectedTab, firstTab)
+        XCTAssertTrue(browser.open(fresh))
+        XCTAssertEqual(browser.selectedSession, other)
+        XCTAssertEqual(browser.selectedTab, fresh.id)
+    }
+
     func testRecentlyClosedCannotCrossProfilesOrResurrectAfterAHistoryClear() throws {
         let (browser, root) = try makeBrowser()
         defer { try? FileManager.default.removeItem(at: root) }

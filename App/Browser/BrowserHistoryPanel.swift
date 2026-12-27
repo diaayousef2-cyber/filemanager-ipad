@@ -17,6 +17,7 @@ struct BrowserHistoryPanel: View {
         }
         PanelSheet("History", size: .large, onClose: close) {
             CardList(tint: model.tint) {
+                BrowserPanelError(model: model)
                 if !closed.isEmpty { closedSection(closed) }
                 ForEach(BrowsingHistory.days(entries, calendar: .current), id: \.day) { day in
                     Section {
@@ -29,7 +30,7 @@ struct BrowserHistoryPanel: View {
             }
             .listStyle(.insetGrouped)
             .overlay {
-                if closed.isEmpty {
+                if closed.isEmpty && model.error == nil {
                     if model.sessionEntries.isEmpty { EmptyState("No History", symbol: "clock", message: model.incognito ? "Incognito keeps no history." : "Pages you visit in this session appear here.", tint: model.tint) }
                     else if entries.isEmpty { NoResults(query: query) }
                 }
