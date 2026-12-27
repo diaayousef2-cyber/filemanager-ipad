@@ -195,4 +195,7 @@ import XCTest
     func test10DeveloperInsiderActualLinkedHEVCExample() async throws {
         try await NativeSiteRun.run(.init("DeveloperInsider","https://developerinsider.co/sample-hls-m3u8-streams-test-urls-vod-and-live/",[host],hevc,target:1_200_000))
     }
+    func test11VideoJSOfficialPreloadedSourceInPublishedVHSPlayer() async throws {
+        try await player("Video.js VHS","https://videojs-http-streaming.netlify.app/",ts,"^Advanced Bipbop - ts and captions")
+    }
 }

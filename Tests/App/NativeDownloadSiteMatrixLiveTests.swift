@@ -33,10 +33,12 @@ struct NativeHLSSite {
 
     // Start with a real, mounted WebKit page. Select only something it actually exposes. Labels
     // distinguish Detected Media, ordinary context-menu Download Link, and the visible Copy URL flow.
-    static func select(_ c: NativeHLSSite, _ b: NativeDownloadBench) async throws -> (URL, String) {
-        let holder = b.browser.currentView.window?.rootViewController
+    static func select(_ c: NativeHLSSite, _ b: NativeDownloadBench, limitResources: WKContentRuleList? = nil) async throws -> (URL, String) {
+        let before = b.browser.currentView, holder = before.window?.rootViewController
+        if let limitResources { before.configuration.userContentController.add(limitResources) }
         b.browser.navigate(c.page.absoluteString)
         let view = b.browser.currentView
+        if view !== before, let limitResources { view.configuration.userContentController.add(limitResources) }
         if let holder, holder.view !== view { holder.view = view; holder.view.layoutIfNeeded() }
         let deadline = Date().addingTimeInterval(35)
         var scanned = false, acted = false
