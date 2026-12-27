@@ -91,6 +91,7 @@ final class Box<Value>: @unchecked Sendable {
     static let parts: [(name: String, run: @Sendable (UInt64, Int) async throws -> Void)] = [
         ("logic", { seed, cases in try logicChecks(seed: seed, cases: cases) }),
         ("engine", { _, _ in try await engineChecks() }),
+        ("native-ordinary", { _, _ in await nativeOrdinaryChecks() }),
         ("limits", { _, _ in for _ in 0..<8 { try await limitChecks(UUID().uuidString) } }),
         ("resume", { seed, _ in try await resumeChecks(seed: seed) }),
         ("center", { _, _ in try await centerChecks() }),

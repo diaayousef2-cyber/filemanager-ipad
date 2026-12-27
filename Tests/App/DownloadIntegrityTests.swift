@@ -197,6 +197,88 @@ import FileManagerCore
         do { _ = try await StreamInspector.metadataRange(url, span: 100_000_000_000..<100_000_000_003, http: far); XCTFail("Scanned excessive prefix") } catch {}
     }
 
+    private func noContentPiece(_ role: StreamTrackPlan.Role, isInit: Bool = false, range: HLSByteRange? = nil,
+                                knownLength: Int64? = nil, headers: [String: String] = [:], body: Data = Data()) async throws -> Data {
+        var part = StreamPlanPiece(url: url, range: range, key: nil, sequence: 0, isInit: isInit, region: 0, duration: 2)
+        part.resourceLength = knownLength
+        let plan = StreamPlan(format: .hls, source: url, tracks: [.init(role: role, pieces: [part])],
+                              keys: [], live: false, duration: 2, quality: nil)
+        let reply = RangeReply(status: 204, headers: headers, body: body)
+        let engine = StreamTransfer(plan: plan, progress: .init(tracks: 1), http: reply, spools: [FrozenSpool(Data())],
+                                    connections: 1, recording: nil, refresh: { _, _ in nil }, persist: { _, _ in }, report: { _ in })
+        return try await engine.piece(0, 0, limit: 64)
+    }
+
+    func testNoContentMayRepresentAnEmptyOptionalSubtitleInterval() async throws {
+        let plain = try await noContentPiece(.subtitle)
+        XCTAssertEqual(plain, Data())
+        let explicitlyEmpty = try await noContentPiece(.subtitle, headers: ["Content-Length": "0"])
+        XCTAssertEqual(explicitlyEmpty, Data())
+    }
+
+    func testNoContentCannotStandInForRequiredOrNonemptyBytes() async {
+        func refused(_ label: String, _ role: StreamTrackPlan.Role = .subtitle, isInit: Bool = false,
+                     range: HLSByteRange? = nil, knownLength: Int64? = nil,
+                     headers: [String: String] = [:], body: Data = Data()) async {
+            do {
+                _ = try await noContentPiece(role, isInit: isInit, range: range, knownLength: knownLength, headers: headers, body: body)
+                XCTFail("Accepted 204 for \(label)")
+            } catch { XCTAssertEqual(error as? FMError, .invalidData, label) }
+        }
+        await refused("video", .main)
+        await refused("audio", .audio)
+        await refused("subtitle initialization", isInit: true)
+        await refused("requested subtitle byte range", range: .init(offset: 5, length: 2))
+        await refused("known positive resource length", knownLength: 3)
+        await refused("positive declared length", headers: ["Content-Length": "1"])
+        await refused("unsolicited partial representation", headers: ["Content-Range": "bytes 0-0/*"])
+        await refused("unexpected payload byte", body: Data([0x01]))
+    }
+
+    func testPaddedUnknownTotalAdmitsAnExactByteRange() async throws {
+        let header = "BYTES 0003-0006/*", payload = Data([3, 4, 5, 6])
+        let reply = RangeReply(status: 206, headers: ["Content-Range": header, "Content-Length": "4"], body: payload)
+        let match = try await StreamInspector.metadataRange(url, span: 3..<7, http: reply)
+        XCTAssertEqual(match?.0, payload)
+        // Unknown is not a known size/validator for a saved resource.
+        XCTAssertNil(DownloadPolicy.resourceLength(contentRange: header))
+        XCTAssertFalse(DownloadPolicy.contentRange(header, expected: 3..<7, total: 7))
+    }
+
+    func testUnknownTotalStillRejectsWrongIntervalsAndByteCounts() async {
+        let payload = Data([3, 4, 5, 6])
+        func refused(_ header: String, body: Data, length: String? = nil, shortBody: Bool = false) async {
+            var fields = ["Content-Range": header]
+            fields["Content-Length"] = length
+            let reply = RangeReply(status: 206, headers: fields, body: body)
+            do {
+                _ = try await StreamInspector.metadataRange(url, span: 3..<7, http: reply)
+                XCTFail("Accepted \(header), header length \(length ?? "absent"), actual bytes \(body.count)")
+            } catch {
+                if shortBody { XCTAssertEqual(error as? TransferInterruption, .shortBody, header) }
+                else { XCTAssertEqual(error as? FMError, .invalidData, header) }
+            }
+        }
+        for header in ["bytes 0004-0007/*", "bytes 0006-0003/*", "bytes +3-6/*",
+                       "bytes 3-6/**", "bytes 3-6/0", "bytes 3-6/6",
+                       "bytes 3-9223372036854775808/*", "bytes " + String(repeating: "0", count: 128) + "3-6/*"] {
+            await refused(header, body: payload)
+        }
+        await refused("bytes 0003-0006/*", body: payload, length: "5")
+        await refused("bytes 3-6/*", body: Data([3, 4, 5]), length: "4", shortBody: true)
+        await refused("bytes 0003-0006/*", body: Data([3, 4, 5, 6, 7]), length: "4")
+        XCTAssertNil(DownloadPolicy.resourceLength(contentRange: "bytes 3-6/*"))
+        XCTAssertFalse(DownloadPolicy.contentRange("bytes 3-6/*", expected: 3..<7, total: 7))
+    }
+
+    func testLongDASHPaddedUnknownTotalKeepsOneWholeUnversionedTrack() async throws {
+        let original = StreamPlanPiece(url: url, range: nil, key: nil, sequence: 2, isInit: false, region: 0, duration: 90)
+        let reply = RangeReply(status: 206, headers: ["Content-Range": "bytes 000-000/*", "Content-Length": "1"], body: Data([0x42]))
+        let pieces = try await StreamInspector.split([original], http: reply)
+        var expected = original; expected.wholeResource = true
+        XCTAssertEqual(pieces, [expected], "A one-byte sizing probe is not an extent or a ranged payload.")
+    }
+
     func testLongTrackIsReadInPartsAndAWholeOneNeverMixesTwoFiles() async throws {
         let original = StreamPlanPiece(url: url, range: nil, key: nil, sequence: 0, isInit: false, region: 0, duration: 100)
         let big = 20 << 20
