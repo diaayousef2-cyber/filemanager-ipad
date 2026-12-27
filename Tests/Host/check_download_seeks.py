@@ -4,6 +4,9 @@ Run after building the host download executable:
     python Tests/Host/check_download_seeks.py --binary /path/to/DownloadChecks
 Needs ffmpeg and ffprobe, local synthetic fixtures only. Never touches a user's library.
 """
+if not __debug__:
+    raise SystemExit("This test requires Python assertions. Disable -O/PYTHONOPTIMIZE.")
+
 import argparse
 from bisect import bisect_left
 from decimal import Decimal
@@ -39,7 +42,9 @@ def verify(movie, ffmpeg, ffprobe):
     origin = Decimal(metadata["format"].get("start_time", "0"))
     times = [Decimal(f["best_effort_timestamp_time"]) - origin for f in probe(
         "-select_streams", "v:0", "-show_frames", "-show_entries", "frame=best_effort_timestamp_time")["frames"]]
-    assert len(times) >= 10 and times == sorted(times)
+    # Both video renditions in generate-a10.sh's master fixture are 4 s at 30 fps.
+    # Deriving the late seek only from a shortened output would validate its own truncation.
+    assert len(times) == 120 and times == sorted(times), f"Expected all 120 fixture frames in order, got {len(times)}"
     def hashes(seek=None):
         opts = ["-map", "0:v:0", "-an", "-sn", "-threads", "1", "-fps_mode", "passthrough"]
         if seek is not None:
