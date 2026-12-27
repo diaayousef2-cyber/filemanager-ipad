@@ -1,0 +1,216 @@
+name: Audit4 final prebuilt simulator verification
+on:
+  push:
+    branches: ['bench/audit4-prebuilt-sim']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: audit4-prebuilt-sim
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: xcode-27
+    timeout-minutes: 340
+    env:
+      FM_SIM_SIZE: '11-inch'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6168c1a02955e7357a9c193c938f0ad01029d58b
+      - uses: ./.github/actions/prepare
+        with:
+          test-only: 'true'
+      - name: Boot simulator before downloading products
+        timeout-minutes: 18
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/look/0-boot
+          exec > >(tee build/look/0-boot/steps.txt) 2>&1
+          perl -e 'alarm shift; exec @ARGV or exit 127' 120 bash scripts/simulator-device.sh > build/device.txt
+          device=$(cat build/device.txt)
+          test -n "$device"
+          perl -e 'alarm shift; exec @ARGV or exit 127' 120 xcrun simctl boot "$device" || echo "Checking boot status"
+          perl -e 'alarm shift; exec @ARGV or exit 127' 600 xcrun simctl bootstatus "$device" -b
+          perl -e 'alarm shift; exec @ARGV or exit 127' 100 xcrun simctl io "$device" screenshot build/look/0-boot/empty.png
+          test -s build/look/0-boot/empty.png
+      - uses: actions/download-artifact@v4
+        timeout-minutes: 10
+        with:
+          name: FileManager-audit4-simulator-products
+          run-id: 52124566366
+          github-token: ${{ github.token }}
+          path: build
+      - name: Unpack and verify exact prebuilt products
+        id: products
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/TestDerivedData/Build
+          tar -xzf build/SimulatorProducts.tar.gz -C build/TestDerivedData/Build
+          rm -f build/SimulatorProducts.tar.gz
+          python3 - <<'PY'
+          import json,pathlib,platform,subprocess
+          root=pathlib.Path("build/TestDerivedData/Build/Products")
+          m=json.loads((root/"filemanager-test-build.json").read_text())
+          def out(*a): return subprocess.check_output(a,text=True).strip()
+          assert m["commit"] == out("git","rev-parse","HEAD") == "6168c1a02955e7357a9c193c938f0ad01029d58b"
+          assert (m["xcode"],m["sdk"],m["arch"]) == (out("xcodebuild","-version"),out("xcrun","--sdk","iphonesimulator","--show-sdk-version"),platform.machine())
+          name=m["xctestrun"]
+          assert pathlib.Path(name).name==name and name.endswith(".xctestrun") and (root/name).is_file()
+          print("Verified prebuilt app and test products",m["commit"])
+          PY
+          perl -e 'alarm shift; exec @ARGV or exit 127' 100 xcrun simctl io "$(cat build/device.txt)" screenshot build/look/0-boot/ready.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        timeout-minutes: 3
+        with:
+          name: audit4-prebuilt-boot
+          path: build/look/0-boot
+          if-no-files-found: warn
+      - name: 1 units (125 selected methods)
+        id: group1
+        if: ${{ !cancelled() && steps.products.outcome == 'success' }}
+        timeout-minutes: 40
+        env:
+          TOUR_SCOPE: >-
+            FileManagerTests/PlaybackTests/testExternalCaptionWindowSurvivesClockTicksButNotSeekDelayOrFileReplacement,FileManagerTests/PlaybackTests/testSavedStreamsAndReferenceSeekTenTimesWithAVisibleFrame,FileManagerTests/PlaybackTests/testEncryptedRangeNeverAcknowledgesSyntheticEOF,FileManagerTests/PlaybackTests/testEntirePrivatePCMStreamDecodesBeyond24MiB,FileManagerTests/PlaybackTests/testLargePrivateVideoPlaysAndSeeks,FileManagerTests/PlaybackTests/testPrivateSavedStreamPlaysFromTheLibraryWithoutPlaintext,FileManagerTests/PlaybackTests/testExternalSubtitlesBesideTheVideoFollowTimeAndDelay,FileManagerTests/PlaybackTests/testResumePositionsRememberLongMediaAndForgetFinishedOnes,FileManagerTests/PlaybackTests/testABLoopReturnsToItsStartWhilePlaying,FileManagerTests/PlaybackTests/testABLoopSetWherePlaybackIsGoesBackAtOnceAndHolds,FileManagerTests/PlaybackTests/testWholeItemRepeatPlaysOnWithoutEnding,FileManagerTests/PlaybackTests/testLoopCompositionKeepsAudioSampleBoundaries,FileManagerTests/PlaybackTests/testNewestScrubWinsAcrossLoopBuildAndPause,FileManagerTests/PlaybackTests/testPausedRepeatLastFrameAndLiveSlider,FileManagerTests/PlaybackTests/testPictureMatchesTheClockInLoopsAndAfterSeeks,FileManagerTests/PlaybackTests/testShortRepeatingClipStartsAtOnce,FileManagerTests/PlaybackTests/testClockFollowsAfterSeeksWithALoopStartSet,FileManagerTests/PlaybackTests/testEditorPreviewShowsTheEditedTimelineAndSize,FileManagerTests/PlaybackTests/testOutputSizeForEveryRotationAndCrop,FileManagerTests/PlaybackTests/testSyncedWindowsSeekPauseAndChangeSpeedTogether,FileManagerTests/PlaybackTests/testSleepTimerAtEndOfItemPausesInsteadOfAdvancing,FileManagerTests/BrowserControlsTests/testStatusBarClearanceAddsOnlyTheMissingInset,FileManagerTests/BrowserControlsTests/testDarkAppearanceIsPresentBeforeThePageHeadRuns,FileManagerTests/BrowserControlsTests/testPinnedTabsStayFirstAndSurviveClosingTheOthers,FileManagerTests/BrowserControlsTests/testBackLeavesAPinnedTabAloneAndItsLinksKeepTheirOrder,FileManagerTests/BrowserControlsTests/testASignInDiffersFromACounter,FileManagerTests/BrowserControlsTests/testSavedWebsiteDataMakesRoomForNewWebsites,FileManagerTests/BrowserControlsTests/testAddressRoutingAndScopedTabOrder,FileManagerTests/BrowserControlsTests/testHistoryOpenReportsAdmissionAndKeepsClosedEntryUntilItCanReopen,FileManagerTests/BrowserControlsTests/testOpeningStaleSearchMatchDoesNotLeaveTheCurrentSession,FileManagerTests/BrowserControlsTests/testRecentlyClosedCannotCrossProfilesOrResurrectAfterAHistoryClear,FileManagerTests/BrowserControlsTests/testCloseAllUndoRestoresAllFortyTabsAndNeverConsumesDifferentEmptyTab,FileManagerTests/BrowserControlsTests/testPartialSiteSettingsAreUsedAndTheSavedOriginalIsKeptBesideTheNewOne,FileManagerTests/BrowserControlsTests/testUndoRestoresOriginalOpenerAfterDraggingAChildBeforeItsParent,FileManagerTests/BrowserControlsTests/testTranslationFailureRestoresTheVisibleDOMButNotALaterPageEdit,FileManagerTests/BrowserControlsTests/testWebKitAppendsAnExplicitNextPageWithoutReplacingTheDocument,FileManagerTests/BrowserControlsTests/testVaultProfilesCheckpointAndRestoreCookieAndWebsiteStorage,FileManagerTests/BrowserControlsTests/testErasingOnePrivateOriginPreservesAnotherOpenOriginsNewestEdit,FileManagerTests/BrowserControlsTests/testPaneReplacementAndClosingRemainConsistentDuringRepeatedDrags,FileManagerTests/BrowserControlsTests/testPersistentProfilesAndIncognitoSiteDataIsolation,FileManagerTests/BrowserControlsTests/testWebKitControlsThemeAdRuleHistoryAndPopupOpener,FileManagerTests/BrowserControlsTests/testQueuedDownloadUsesItsOwnProfileAndRestoresReceipt,FileManagerTests/DetectionTests/testBothExtractorsLoad,FileManagerTests/DetectionTests/testPageVideoIsSavedAsItIs,FileManagerTests/DetectionTests/testSeparatePictureAndSoundAreJoined,FileManagerTests/DetectionTests/testFailuresAndCancelling,FileManagerTests/WindowAppTests/testTheLibraryShowsOnlyWhereItWasOpened,FileManagerTests/WindowAppTests/testLockClosesEveryWindowAndKeepsTyping,FileManagerTests/WindowAppTests/testClosingTheLastPrivateWindowLocks,FileManagerTests/WindowAppTests/testTheFoldersOpenTheOpenLibraryWithoutAPasscode,FileManagerTests/WindowAppTests/testOnePasscodeOpensEveryWindowThatAsks,FileManagerTests/WindowAppTests/testAlbumsAreOneListForAllWindows,FileManagerTests/WindowAppTests/testTabIsInOneWindowAndAllAreSaved,FileManagerTests/WindowAppTests/testTheSameTextTwiceNeverOverwrites,FileManagerTests/WindowAppTests/testClosedWindowKeepsUnsavedText,FileManagerTests/WindowAppTests/testLockKeepsTextTypedInAPublicFile,FileManagerTests/WindowAppTests/testTextOfADocumentThatIsGoneIsKept,FileManagerTests/WindowAppTests/testUnsavedPrivateTextComesBackWithoutItsFile,FileManagerTests/WindowAppTests/testASecondParkedDocumentLosesNothing,FileManagerTests/WindowAppTests/testPrivateNumbersStayOutOfPublicWindows,FileManagerTests/BrowserShieldTests/testPopupsRedirectsReloadsAndFramesNeedATap,FileManagerTests/BrowserShieldTests/testInspectBlockedPopupKeepsFirstAddressThroughRedirectsAndBlankWindow,FileManagerTests/BrowserShieldTests/testSiteSettingsPersistIncognitoStaysInMemoryAndHiddenElementsApply,FileManagerTests/BrowserShieldTests/testPersonalListSurvivesARefusedSelector,FileManagerTests/ArchiveTests/testArchiveMemberSearchMatchesWholePathsAndStopsCancelledWork,FileManagerTests/ArchiveTests/testArchiveParserSecurityBaseline,FileManagerTests/ArchiveTests/testStoredZIPExtractKeepsBothNamesAndRejectsTraversalAndCorruption,FileManagerTests/ArchiveTests/testSevenZipOpens,FileManagerTests/ArchiveTests/testPrivateExtractionRejectsIncompletePublicationAndKeepsTheSourceArchive,FileManagerTests/ArchiveTests/testExpiredExtractionSessionLeavesAnIdentifiableRootAndItsBytes,FileManagerTests/ArchiveTests/testExtractionNeverReclaimsARenamedRootOrOverwritesACompetingFinalName,FileManagerTests/BrowserCaptureTests/testTransportStreamKeepsPicturesAndTimestampsAcrossPESBoundaries,FileManagerTests/BrowserCaptureTests/testStreamsRequestedByAWorkerAreFound,FileManagerTests/BrowserCaptureTests/testFixedMovieWithMissingSegmentStaysResumableAndUnpublished,FileManagerTests/BrowserCaptureTests/testALostSegmentDoesNotLoseTheVideo,FileManagerTests/BrowserCaptureTests/testPageDownloadsGoToTheEngineOnlyWhenItCanResume,FileManagerTests/BrowserCaptureTests/testPastedOpaqueURLsBecomeMP4sAndAFragmentIsRefused,FileManagerTests/BrowserCaptureTests/testPreparedStreamKeepsOptionsOriginAndProfileAcrossQualityPicker,FileManagerTests/UndoReceiptTests/testDelayedUndoRegistrationNeverAdoptsExternalPathReplacement,FileManagerTests/UndoReceiptTests/testUndoWithoutPublicationReceiptNeverDeletesExternallyReplacedFile,FileManagerTests/UndoReceiptTests/testPartialMultiFileUndoPreservesRedoOnlyForCompletedPublications,FileManagerTests/UndoReceiptTests/testPrivateUndoAskedForAgainLeavesOutOnlyWhatIsGone,FileManagerTests/UndoReceiptTests/testCheckingEveryFileIsAJobThatNamesTheDamagedOne,FileManagerTests/UndoReceiptTests/testRedoOfRestoredItemRefusesSameNameReplacementFromFiles,FileManagerTests/UndoReceiptTests/testStrictFolderCandidateWithUnrepresentableLinkDoesNotRetireOriginal,FileManagerTests/BackAndForthTests/testACrowdedCopyGivesWayAndIsAskedForAgain,FileManagerTests/BackAndForthTests/testCopyHoldsThePicturesInTheOppositeOrder,FileManagerTests/BackAndForthTests/testRoomIsGivenBack,FileManagerTests/BackAndForthTests/testPlayerGoesBackAndForth,FileManagerTests/BackAndForthTests/testChoiceSaysWhyItIsOff,FileManagerTests/ClipStudioTests/testOneTimelineSuppliesPreviewAndFullGeometryAtActualRetimedCadence,FileManagerTests/ClipStudioTests/testShortAudioTrackStaysInPlaceInsideLongerTrim,FileManagerTests/ClipStudioTests/testRemovingLastClipCancelsBuildAndClearsStalePreview,FileManagerTests/ClipStudioTests/testClipReadersFollowReferencesPreviewAndExportRatherThanTheLifetimeOfTheEditor,FileManagerTests/ClipStudioTests/testRemovingOrReplacingSoundtrackReleasesOnlyItsOwnLease,FileManagerTests/DownloadReceiptTests/testReceiptFollowsMovedOriginalRatherThanOldPathReplacement,FileManagerTests/DownloadReceiptTests/testADownloadOfAnEarlierVersionOpensByItsPath,FileManagerTests/DownloadReceiptTests/testRemovedRowAndWrongRealmCannotOpenFromStaleMenu,FileManagerTests/DownloadReceiptTests/testPrivateLockRetiresPrivateScratchButNotOtherWindowsPublicShares,FileManagerTests/StageQueueTests/testQueueKeepsLibraryKindAndPlaces,FileManagerTests/StageQueueTests/testWhatIsAnnouncedIsWhatPlaysAndPreviousGoesBackInShuffle,FileManagerTests/StageQueueTests/testSleepTimerEndsQuietlyWithNothingOpen,FileManagerTests/StageQueueTests/testExportAddsAFileAndLeavesTheOriginalAlone,FileManagerTests/ExplorerPresentationScopeTests/testDelayedShareCompletionCannotCloseASecondShareOfTheSameURLOrDeleteItsOriginal,FileManagerTests/ExplorerPresentationScopeTests/testInteractionScopeChangesOnScopeSwitchIndependentOfRootViewRebuild,FileManagerTests/ExplorerPresentationScopeTests/testPreviewPrefixAcceptsZeroAndNegativeLimitsWithoutTrapping,FileManagerTests/OpenDocumentMovesTests/testReplacingPublicDocumentRescuesOldEditorAndKeepsNewOccupantOpen,FileManagerTests/OpenDocumentMovesTests/testMovingPrivateTreeIntoPublicKeepsExportAndRescuesOtherWindowsChildDraft,FileManagerTests/OpenDocumentMovesTests/testDelayedTrashNotificationDoesNotCloseAnAlreadyRestoredPrivateUUID,FileManagerTests/ShieldBoundaryTests/testBackgroundVisitCannotWanderBetweenUnrelatedPublicSuffixTenants,FileManagerTests/ShieldBoundaryTests/testOldBlockedWarningCannotExemptAnotherPanelOrDomainAndFilterSaveNeverSilentlyTruncates,FileManagerTests/ShieldBoundaryTests/testOrphanSweepRemovesOnlyAnExactlyOwnedScratchDirectory,FileManagerTests/BrowserDocumentOwnershipTests/testReportCanCompleteOnlyForTheSameSelectedDocument,FileManagerTests/BrowserDocumentOwnershipTests/testPrivateModelLockOrDifferentModelCannotFinishAnOldReport,FileManagerTests/MediaOutputSessionTests/testRelockRejectsEveryOldExportDestinationButCurrentSessionCanSave,FileManagerTests/MediaOutputSessionTests/testFrameRangeCountingAndUnicodeOutputNames,FileManagerTests/PopupDraftCustodyTests/testDraftUsesRecordedOpenerAndInitialAddressRatherThanLandingPage,FileManagerTests/PopupDraftCustodyTests/testMissingOpenerIsNotInventedAndBlankRequestsDoNotMaskUsableOnes,FileManagerTests/TransferPresentationTests/testTransferLabelsDoNotTrapOnInvalidOrUnrepresentableNumbers,FileManagerTests/TransferPresentationTests/testCorruptProgressNeverOverflowsRemainingAndResetsSpeedAfterResume,FileManagerTests/ExplorerDragExportTests/testDeferredPublicDragDeliversOriginalButRefusesReplacementAtSameName,FileManagerTests/PlayerReturnTests/testSystemPictureRestoresExactShelfItemAndRefusesCoveredOrObsoleteRequests,FileManagerTests/ShieldFilterDraftTests/testCleanEditorFollowsPeerAndAStaleDraftCannotOverwriteWithoutAReviewedVersion,FileManagerTests/ThumbnailGateTests/testQueuedVisibleFIFOAndEventualPrefetch,FileManagerTests/WebpageTests/testWebKitPDFHTMLAndArchiveExports
+        run: |
+          rm -rf build/units build/tour
+          printf '%s\n' "$TOUR_SCOPE" > scripts/tour-scope.txt
+          bash scripts/tour.sh units
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.group1.outcome != 'skipped' }}
+        timeout-minutes: 5
+        with:
+          name: audit4-prebuilt-1-units
+          path: build/units
+          if-no-files-found: warn
+      - name: 2 units (178 selected methods)
+        id: group2
+        if: ${{ !cancelled() && steps.products.outcome == 'success' }}
+        timeout-minutes: 40
+        env:
+          TOUR_SCOPE: >-
+            FileManagerTests/BrowserPlatformTests/testDialogsAreQueuedAnsweredOnceAndBlockable,FileManagerTests/BrowserPlatformTests/testBasicAuthenticationAsksThenRemembersInMemory,FileManagerTests/BrowserPlatformTests/testScriptRedirectsToAppsAndBadAddressesShowNothing,FileManagerTests/BrowserPlatformTests/testReaderPullToRefreshImageProbeAndFullscreen,FileManagerTests/BrowserPlatformTests/testReaderTextIsBoundedOnceAndLateSpeechCannotStopANewerArticle,FileManagerTests/BrowserPlatformTests/testUrgentBookmarkSavePreemptsHistoryAndColdNoOpDoesNotWrite,FileManagerTests/BrowserPlatformTests/testFailedBookmarkWriteRetriesWithoutAnotherInteraction,FileManagerTests/BrowserPlatformTests/testTabsAreSavedWhenTheActionEnds,FileManagerTests/BrowserPlatformTests/testFiveHundredTabsAreASmallFile,FileManagerTests/BrowserPlatformTests/testThreeFilesWrittenOnlyWhenTheirPartChanges,FileManagerTests/BrowserPlatformTests/testWebsiteSettingsPrecedenceAndIncognitoMemory,FileManagerTests/BrowserPlatformTests/testScrollingChoicesPerWebsiteAreRemembered,FileManagerTests/BrowserPlatformTests/testGroupingByWebsiteAndClosingDuplicates,FileManagerTests/BrowserPlatformTests/testGroupsSplitPanesAndResidency,FileManagerTests/BrowserPlatformTests/testBackClosesTabsOpenedFromLinksAndForwardBringsThemBack,FileManagerTests/BrowserPlatformTests/testClosedTabsReturnInTheirPlacesWithTheirHistory,FileManagerTests/BrowserPlatformTests/testClearBrowsingDataKeepsBookmarks,FileManagerTests/BrowserPlatformTests/testFirstSiteScriptSeesDarkAndForegroundKeepsDocumentAtFullHeight,FileManagerTests/BrowserPlatformTests/testBookmarkDropTargetsAndNestedMovesAreAtomic,FileManagerTests/MediaExportTests/testReplayKeepsSpeedAndPictureAdjustments,FileManagerTests/MediaExportTests/testVLCEncryptedPullStreamPlaybackAndSeek,FileManagerTests/MediaExportTests/testPrivateAppleAssetsKeepOpaquePerOpenIdentityAcrossInterleavedFrameReads,FileManagerTests/MediaExportTests/testEncryptedNativePlaybackAndEditedExports,FileManagerTests/MediaExportTests/testExplicitFrameRateControlsEncodedTimestamps,FileManagerTests/MediaExportTests/testAlternativeAudioProgramsAreNotMixedUnlessRequested,FileManagerTests/MediaExportTests/testGIFMergesConstantVideoAndPreservesEntireHold,FileManagerTests/WindowDraftTests/testUnreadableRecoverySurvivesActivationAndCanBeRetried,FileManagerTests/WindowDraftTests/testFailedPublicationRetainsBothVariantsThroughForegroundAndRelaunch,FileManagerTests/WindowDraftTests/testDecryptedButUnknownWorkspaceIsNotAcknowledged,FileManagerTests/WindowDraftTests/testOpeningAnotherDocumentDoesNotEraseTheCurrentDraftBeforeItIsReplaced,FileManagerTests/WindowDraftTests/testClosingWhileReturningFromBrowserKeepsTheExactPublicDraft,FileManagerTests/WindowDraftTests/testLockWhileReturningFromBrowserSealsAndRestoresTheExactPrivateDraft,FileManagerTests/WindowDraftTests/testClosedWindowCannotQueueAConflictOrStartAnotherListingRead,FileManagerTests/WindowDraftTests/testReturningToPublicEditorDoesNotShowReplacementAtItsOldPath,FileManagerTests/WindowDraftTests/testNewWindowDoesNotOpenAReplacementAtTheSelectedPublicPath,FileManagerTests/WindowDraftTests/testNewWindowDoesNotRebaseASelectedPrivateFileOntoNewContent,FileManagerTests/WindowDraftTests/testFailedPrivateSealCannotSuppressAnIndependentPublicDraft,FileManagerTests/WindowDraftTests/testClosedSceneCallbacksCannotCreatePhantomWindowPresence,FileManagerTests/WindowDraftTests/testPublicBrowserReturnsToItsCoveredTrashAfterUnlockAndLock,FileManagerTests/WindowDraftTests/testTwoWindowsCannotRenameOrUndoFromAStalePrivateRow,FileManagerTests/WindowDraftTests/testPrivateBatchRenameSwapAndUndoAreExactTransactions,FileManagerTests/WindowDraftTests/testPausedTransfersRemainOperableFromTheSurvivingPrivateWindow,FileManagerTests/WindowDraftTests/testPausedCrossingCancelWinsSameTurnResumeAndSurvivesClosingItsWindow,FileManagerTests/WindowDraftTests/testFailedCrossingDiscardReleasesItsClaimWithoutDroppingTheJournalRow,FileManagerTests/WindowDraftTests/testProcessMonitorTracksEachVisibleWindowOnlyOnce,FileManagerTests/WindowDraftTests/testAnotherWindowFollowsRenamedParentAndSavesItsDraftBeforeUndoTrash,FileManagerTests/WindowDraftTests/testTrashingPrivateAncestorInAnotherWindowRescuesDeeplyNestedEditor,FileManagerTests/WindowDraftTests/testEachWindowOwnsItsDocumentPicker,FileManagerTests/WindowDraftTests/testPrivateDownloadPageNeverFallsBackToPublicWindowOrUnseatedBrowser,FileManagerTests/ExplorerTests/testLargeMediaQueuePreservesFolderAndAlbumOrderAndCancellation,FileManagerTests/ExplorerTests/testSystemClipboardIsReadOnlyByIntentionalPasteIntoAnAvailableExplorer,FileManagerTests/ExplorerTests/testReplacingPublicItemAtSamePathDropsOldSelection,FileManagerTests/ExplorerTests/testSharedDocumentRootsAndPublicMirror,FileManagerTests/ExplorerTests/testKindSectionsFollowTheChosenOrderAndFold,FileManagerTests/ExplorerTests/testLibraryRootPlacesReplaceTheSidebar,FileManagerTests/ExplorerTests/testSearchTokensFilterTheListing,FileManagerTests/ExplorerTests/testBackAndForwardRetraceFolders,FileManagerTests/ExplorerTests/testSwipeBackGoesToTheEnclosingFolderAndStopsAtTheTop,FileManagerTests/ExplorerTests/testParentPreviewUsesRealPrivateEntriesAfterColdNavigationAndNeverCrossesLock,FileManagerTests/ExplorerTests/testPreviousDirectoryCannotPublishOrReceiveTapsAfterNavigation,FileManagerTests/ExplorerTests/testOpenFromFilesLeavesContainingFolderBehindMediaAndIgnoresSupersededIntent,FileManagerTests/ExplorerTests/testParentPreviewIsBoundedAndDoesNotRecurseOrWriteToPublicFolder,FileManagerTests/ExplorerTests/testHiddenSettingInvalidatesInFlightParentPreviewAndVisibleSnapshots,FileManagerTests/ExplorerTests/testWindowResizeDropsTransientPinchAndLeavesStoredTileSizeAlone,FileManagerTests/ExplorerTests/testHeldTapsPickFoldersInOrderAndOpenThePasscode,FileManagerTests/ExplorerTests/testTypedDropRouteCannotMistakeOneLibraryForTheOther,FileManagerTests/ExplorerTests/testOpeningVaultAlbumFolderFromPublicMirrorBuildsPrivateBreadcrumbs,FileManagerTests/ExplorerTests/testDelayedImportChecksOriginBeforeOpeningJobAndCleansOnlyOwnedCopies,FileManagerTests/ExplorerTests/testLockCancelsConflictWaitingBetweenTwoAlerts,FileManagerTests/ExplorerTests/testDroppedItemsMoveAndImportsRemoveTheirCopies,FileManagerTests/ExplorerTests/testSharedThumbnailJobsRunOnceAndStopWhenUnwanted,FileManagerTests/DownloadIntegrityTests/testInputLinksKeepIndependentCredentialsAndTrackSubtitlesAndDelimiters,FileManagerTests/DownloadIntegrityTests/testExportingACompletedPrivateDownloadAsksBeforeCreatingAnyReadableCopy,FileManagerTests/DownloadIntegrityTests/testPageRefreshCannotReplaceAnotherPartiallySavedPayloadFormat,FileManagerTests/DownloadIntegrityTests/testRelinkAndRelaunchDoNotGiveAMirrorTheOriginalSitesCredentials,FileManagerTests/DownloadIntegrityTests/testDecodedSparseTailsCannotOverflowOrDoubleCountRows,FileManagerTests/DownloadIntegrityTests/testHTMLAndManifestCannotReclassifyAPartialBlockOnlyJob,FileManagerTests/DownloadIntegrityTests/testRelinkingCompleteButUnpublishedBytesStillChecksTheNewResource,FileManagerTests/DownloadIntegrityTests/testWholeResponseChecksLatePartialPrefixBeforePublishingAnyHoles,FileManagerTests/DownloadIntegrityTests/testStreamRelinkComparesTheVideoWithoutWriting,FileManagerTests/DownloadIntegrityTests/testDASHIndexDoesNotConsumeFollowingBoxesAsReferences,FileManagerTests/DownloadIntegrityTests/testDASHMetadataRejectsWrongRangeAndReadsExactOffsetWhenIgnored,FileManagerTests/DownloadIntegrityTests/testLongTrackIsReadInPartsAndAWholeOneNeverMixesTwoFiles,FileManagerTests/DownloadIntegrityTests/testLegacyUnversionedSlicesCannotPublishAMixedSameLengthTrack,FileManagerTests/DownloadIntegrityTests/testSyntheticConditionalRangeRejectsReplacementEvenWhenItIsTheSameLength,FileManagerTests/DownloadIntegrityTests/testMalformedStreamIndexesAndOffsetsFailBeforeAnySpoolMutation,FileManagerTests/DownloadIntegrityTests/testPackedAudioLargeArtworkCannotSupplyATimestampAndARealPrivateFrameCan,FileManagerTests/DownloadIntegrityTests/testCaptureJournalRejectsDanglingGroupsHeadersAndSpoolExtentsBeforeRendering,FileManagerTests/DownloadIntegrityTests/testPageReportsOverCapacityWithoutDiscardingOrCompletingItsPreviousSpool,FileManagerTests/DownloadIntegrityTests/testFailedAndDuplicateCaptureWritesNeverAdvanceTheSpoolIndex,FileManagerTests/ShellTests/testBarsLeaveRoomOnlyWhereTheyReachACorner,FileManagerTests/ShellTests/testTheEndOfABarStandsLeftOfTheLockAtEveryWidth,FileManagerTests/ShellTests/testPanelsWithUnsavedWorkAskBeforeACornerLeavesThem,FileManagerTests/ShellTests/testSettingsSearchNeverHintsAtThePrivateLibrary,FileManagerTests/ShellTests/testStorageSummaryKeepsTheLargestFiles,FileManagerTests/ShellTests/testAppearanceIsKeptAndObserved,FileManagerTests/ShellTests/testAccentsStayReadable,FileManagerTests/ShellTests/testDownloadSettingsOnlyAnimatesAnActualTransfer,FileManagerTests/ShellTests/testSixthDigitSubmitsUnlessALongerPasscodeIsKnown,FileManagerTests/ShellTests/testNewestToastWinsAndUndoRunsOnce,FileManagerTests/ShellTests/testGestureArithmeticStaysWithinItsLimits,FileManagerTests/ShellTests/testBrowserCornerKeepsTheOpenDocumentAndItsDraft,FileManagerTests/ShellTests/testLockSealsADocumentWaitingBehindTheBrowser,FileManagerTests/ShellTests/testLockTimeoutUsesTimeThatRunsDuringSleep,FileManagerTests/AlbumTests/testAlbumsOfferWhatFoldersOffer,FileManagerTests/AlbumTests/testUndoBringsBackWhatOneChangeDid,FileManagerTests/AlbumTests/testKeyboardUndoAndRedoOfAlbumChanges,FileManagerTests/AlbumTests/testImportsAndDuplicatesJoinTheOpenAlbumAndLeaveItWithOneUndo,FileManagerTests/AlbumTests/testAlbumsAreCopiedMovedAndPastedLikeFolders,FileManagerTests/AlbumTests/testNestedAlbumsAreArrangedByHandLikeFolders,FileManagerTests/AlbumTests/testTheListOfAllAlbumsIsArrangedByHand,FileManagerTests/AlbumTests/testAStandardFolderCanBeCopiedIntoAnAlbumAndAFolder,FileManagerTests/AlbumTests/testSmartAlbumsKeepTheOrderOfTheirRules,FileManagerTests/AlbumTests/testCompactAlbumSwipesNeverOfferToDeleteTheUnderlyingFile,FileManagerTests/AlbumTests/testAMovedOriginalOpensAndIsShown,FileManagerTests/AlbumTests/testThePickerListsFiltersAndGoesIntoResults,FileManagerTests/BrowserStateTests/testNativeStartPageDrawDoesNotStartWebKitOrShield,FileManagerTests/BrowserStateTests/testSavedWebsiteDataCountsRealEscapingAndFreesAPurgedProfilesBudget,FileManagerTests/BrowserStateTests/testSnapshotBudgetAcrossWindowsCountsSharpPixelsAndKeepsLookupsPrivate,FileManagerTests/BrowserStateTests/testProcessPageBudgetProtectsVisibleTabsAcrossUnrelatedBrowserFamilies,FileManagerTests/BrowserStateTests/testRestoredPinsAreFirstAndNeverRemainInAGroup,FileManagerTests/BrowserStateTests/testCommittedPageDismissesOldPromptsAndAStaleButtonCannotChangeNewPage,FileManagerTests/BrowserStateTests/testOpeningBookmarksDoesNotStopAtTwentyOrCountFoldersAsLinks,FileManagerTests/BrowserStateTests/testForcedCloseDuringPublishDoesNotDeleteSavedPage,FileManagerTests/BrowserStateTests/testGracefulCloseCommitsPublishedPageAndItsCatalogTogether,FileManagerTests/BrowserReadingCustodyTests/testFailedDeleteCatalogNeverUnlinksTheOnlyOfflinePacketAndRetryIsOrdered,FileManagerTests/BrowserReadingCustodyTests/testReopeningWithUnremovableDiscardStillShowsRemainingPagesAndCanRetry,FileManagerTests/BrowserReadingCustodyTests/testNoOpDeleteDoesNotExpireRealUndo,FileManagerTests/BrowserReadingCustodyTests/testDelayedOfflineOpenDoesNotReadTextOrShowArticleInAnotherProfile,FileManagerTests/BrowserReadingCustodyTests/testReplacingAnOfflinePacketDuringReadDoesNotMixEditions,FileManagerTests/BrowserReadingCustodyTests/testOnlyTheMostRecentExplicitOpenWins,FileManagerTests/BrowserReadingCustodyTests/testSavedReaderAllowsItsLocalPresentationNotAutomaticWebNavigation,FileManagerTests/BrowserPanelOwnershipTests/testPanelsBelongToTheCorrectDocumentButLibraryCanRemainAcrossReloads,FileManagerTests/BrowserPanelOwnershipTests/testPiecesOfAStreamAreNoVideosOfTheirOwn,FileManagerTests/BrowserPanelOwnershipTests/testSwipeCompletionCannotSelectAnUnrelatedPaneOrReorderedTab,FileManagerTests/BrowserPanelOwnershipTests/testIncognitoViewOfSavedRulesCannotMutateThePersistentProfile,FileManagerTests/BrowserPanelOwnershipTests/testTabStripDividerNeighboursMatchTheReorderedRow,FileManagerTests/BrowserPanelOwnershipTests/testTabDriftStopsAtBoundsAndReleasesWhenTheStripDisappears,FileManagerTests/FileViewTests/testAnArchiveThatHoldsNothingReadableSaysSo,FileManagerTests/FileViewTests/testWhatIsSavedOfADamagedArchiveSaysSoInItsName,FileManagerTests/FileViewTests/testSearchFiltersTheOrderAndClearingItBringsAllBack,FileManagerTests/FileViewTests/testShiftChoosesEverythingFromTheLastRow,FileManagerTests/FileViewTests/testAFolderHearsOfAnotherPictureOfAFileInIt,FileManagerTests/FileViewTests/testTextKnowsWhetherItIsSaved,FileManagerTests/DuplicateScanTests/testRealScannerSeparatesExactFilesResizedPhotosAndTrimmedVideos,FileManagerTests/DuplicateScanTests/testAutomaticSelectionKeepsNotesReferencedCoversAlbumsAndPictureQueues,FileManagerTests/DuplicateScanTests/testOpenFileAndRememberedPlaybackAreKeptAndPublicScanCannotCrossIntoPrivate,FileManagerTests/DuplicateScanTests/testDamagedResumeBookIsKeptAsideAndNewPositionsAreSaved,FileManagerTests/DuplicateScanTests/testRemovingExactDuplicatesPreservesOnlyVerifiedSuccessfulReceiptsWithoutRescanning,FileManagerTests/ImageMetadataTests/testEveryFrameIsChargedAndRejectedFramesDoNotConsumeTheBudget,FileManagerTests/ImageMetadataTests/testBothMetadataRemovalPathsPreserveAnimatedGIFAndAPNGFramesTimingAndLoopCount,FileManagerTests/ImageMetadataTests/testTIFFArtistAloneIsPrivate,FileManagerTests/ImageMetadataTests/testReencodingRemovesPersonalMetadataAndCancellationProducesNoResult,FileManagerTests/ThumbnailWorkTests/testPicturesAreWrittenTogetherOnceItIsQuiet,FileManagerTests/ThumbnailWorkTests/testCancelledAndExcessPicturesAreNotWritten,FileManagerTests/ThumbnailWorkTests/testAPhotoIsFramedAndUnchangedPicturesStayAsTheyWere,FileManagerTests/ThumbnailWorkTests/testAVideoOpensRunningFollowsTheFingerAndRestsOnTheChosenFrame,FileManagerTests/FullVideoPublicationTests/testReplacingPublicMovieReturnsTheFinalNameAndKeepsOriginalInTrash,FileManagerTests/FullVideoPublicationTests/testExternalReplacementOrRewriteDuringRenderNeverTrashesTheNewOccupant,FileManagerTests/FullVideoPublicationTests/testPrivateReplacementKeepsBothCopiesAndDoesNotPublishIntoANewSession,FileManagerTests/OperationBoundaryTests/testPrivateRowsVanishBeforeNativeWorkerHasReturnedWithoutOpeningRestoreBarrier,FileManagerTests/OperationBoundaryTests/testTerminalProgressDrainsFinalTickAndRejectsLateWorker,FileManagerTests/OperationBoundaryTests/testCancellingAtHeavyHandoffDoesNotRunBodyOrLoseNextTurn,FileManagerTests/ThumbnailContextTests/testCoverCacheDoesNotShareLookupsOrMissesAcrossLibraryRoots,FileManagerTests/ThumbnailContextTests/testHiddenLastCoverCancelsActiveWalkAndDoesNotPoisonTheNextRequest,FileManagerTests/ThumbnailContextTests/testConcurrentCoversShareOneWalkAndErrorsAreNotCached,FileManagerTests/DestinationOutlineTests/testWideOutlineHonorsExactLimitAndPreservesBothRoots,FileManagerTests/DestinationOutlineTests/testDeepOutlineAvoidsRecursionPropagatesBlocksAndStopsCycles,FileManagerTests/MetadataReaderTests/testMetadataNumbersNeverTrapAndGPSRetainsBelowSeaLevel,FileManagerTests/MetadataReaderTests/testTextCountsUnicodeWindowsAndEmptyFilesWithoutExtraTraversal,FileManagerTests/PrivateTrashCustodyTests/testStalePrivateSelectionNeverTrashesRenamedOrEditedFileButUnchangedPeerSucceeds,FileManagerTests/PrivateTrashCustodyTests/testRestoreOnlyAppliesToTheDeletionThatWasShown,FileManagerTests/ViewerPresentationTests/testFolderCoverFromMediaPersistsOnlyReferenceAndIndependentCrop,FileManagerTests/ViewerPresentationTests/testMarqueeOneRenderSeamAndIdleStates,FileManagerTests/FrameCancellationTests/testCancelledStillAndFilmstripNeverPublishToAClosedEditor,FileManagerTests/PrivatePhotosTransferTests/testPhotosCallbackOwnsSmallBytesAndOnlyStagesLargeMovieUntilVaultConsumesIt,FileManagerTests/ShieldUpdateCustodyTests/testBundledResetDuringUpdateKeepsBothEarlierAndInFlightListsReset,FileManagerTests/ThumbnailQuickLookTests/testRequestsUsePhysicalPixelBucketRatherThanTheConnectedDisplayScale
+        run: |
+          rm -rf build/units build/tour
+          printf '%s\n' "$TOUR_SCOPE" > scripts/tour-scope.txt
+          bash scripts/tour.sh units
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.group2.outcome != 'skipped' }}
+        timeout-minutes: 5
+        with:
+          name: audit4-prebuilt-2-units
+          path: build/units
+          if-no-files-found: warn
+      - name: 3 walk (10 selected methods)
+        id: group3
+        if: ${{ !cancelled() && steps.products.outcome == 'success' }}
+        timeout-minutes: 40
+        env:
+          TOUR_SCOPE: >-
+            FileManagerUITests/BrowserDownloadUITests/testDownloadDiscoveredStreamFromBrowserPanel,FileManagerUITests/BrowserChromeUITests/testBookmarkLiftMovesPageAndFolderAndDropToParent,FileManagerUITests/BrowserChromeUITests/testTabStripScrollsBackToTheFirstTab,FileManagerUITests/LookTour/testBackup,FileManagerUITests/LookTour/testMotion,FileManagerUITests/LookTour/testStates,FileManagerUITests/LookTour/testWork,FileManagerUITests/ShellUITests/testPlacesAndBrowserButtonReplaceTheSidebar,FileManagerUITests/ViewerActionsUITests/testFloatingPictureSharesWithoutExpanding,FileManagerUITests/WorkspaceUITests/testPicturesDockMinimizeAndExpand
+        run: |
+          rm -rf build/units build/tour
+          printf '%s\n' "$TOUR_SCOPE" > scripts/tour-scope.txt
+          bash scripts/tour.sh walk
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.group3.outcome != 'skipped' }}
+        timeout-minutes: 5
+        with:
+          name: audit4-prebuilt-3-walk
+          path: build/tour
+          if-no-files-found: warn
+      - name: 4 walk (10 selected methods)
+        id: group4
+        if: ${{ !cancelled() && steps.products.outcome == 'success' }}
+        timeout-minutes: 40
+        env:
+          TOUR_SCOPE: >-
+            FileManagerUITests/BrowserDownloadUITests/testTouchToolbarTabCommandsSettingsAndIncognito,FileManagerUITests/BrowserChromeUITests/testFilesAutocompleteReorderSplitAndClose,FileManagerUITests/BrowserChromeUITests/testTheOpenTabStaysAtTheEndsOfTheStrip,FileManagerUITests/LookTour/testEarly,FileManagerUITests/LookTour/testPhotoPanels,FileManagerUITests/LookTour/testTabRow,FileManagerUITests/ScreenTour/testAlbums,FileManagerUITests/ShieldUITests/testLinkPopupOpensAndElementPickerHides,FileManagerUITests/ViewerActionsUITests/testFullscreenShareAndDescription,FileManagerUITests/WorkspaceUITests/testPlayerMenuAddsToPlaylistAndPlaylistPlays
+        run: |
+          rm -rf build/units build/tour
+          printf '%s\n' "$TOUR_SCOPE" > scripts/tour-scope.txt
+          bash scripts/tour.sh walk
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.group4.outcome != 'skipped' }}
+        timeout-minutes: 5
+        with:
+          name: audit4-prebuilt-4-walk
+          path: build/tour
+          if-no-files-found: warn
+      - name: 5 walk (10 selected methods)
+        id: group5
+        if: ${{ !cancelled() && steps.products.outcome == 'success' }}
+        timeout-minutes: 40
+        env:
+          TOUR_SCOPE: >-
+            FileManagerUITests/LookTour/testDownloadLanded,FileManagerUITests/BrowserChromeUITests/testHoldingATabShowsItsActionsAndMovingItPutsThemAway,FileManagerUITests/BrowserControlUITests/testDisableShieldForThisWebsiteInTwoTaps,FileManagerUITests/LookTour/testEscape,FileManagerUITests/LookTour/testPins,FileManagerUITests/LookTour/testTabs,FileManagerUITests/ScreenTour/testBrowser,FileManagerUITests/ShieldUITests/testPopunderOverlayAndFloodGuards,FileManagerUITests/ViewerActionsUITests/testLongPressPictureCanSetAnotherFolderCover,FileManagerUITests/WorkspaceUITests/testPrivateAlbumsToolbarActionsAndSceneLockHaveSeparateHitTargets
+        run: |
+          rm -rf build/units build/tour
+          printf '%s\n' "$TOUR_SCOPE" > scripts/tour-scope.txt
+          bash scripts/tour.sh walk
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.group5.outcome != 'skipped' }}
+        timeout-minutes: 5
+        with:
+          name: audit4-prebuilt-5-walk
+          path: build/tour
+          if-no-files-found: warn
+      - name: 6 walk (10 selected methods)
+        id: group6
+        if: ${{ !cancelled() && steps.products.outcome == 'success' }}
+        timeout-minutes: 40
+        env:
+          TOUR_SCOPE: >-
+            FileManagerUITests/LookTour/testDownloads,FileManagerUITests/BrowserChromeUITests/testOverlayButtonOffersTheNextPageNearTheEnd,FileManagerUITests/CornerPlacementUITests/testBrowserCornerKeepsTheFilesHitPointAcrossFoldersAlbumsAndSettings,FileManagerUITests/LookTour/testFilePanels,FileManagerUITests/LookTour/testPlayers,FileManagerUITests/LookTour/testTilesAndDrags,FileManagerUITests/ScreenTour/testExplorer,FileManagerUITests/ThumbnailEditorUITests/testOneFingerMovesTwoFitAndClosingAsks,FileManagerUITests/WorkspaceUITests/testAlbumFolderAddGridRenameReorderAndRemove,FileManagerUITests/WorkspaceUITests/testPrivateSearchUsesLeftToolbarAndLockRemainsIndependentAcrossSettingsAndBrowser
+        run: |
+          rm -rf build/units build/tour
+          printf '%s\n' "$TOUR_SCOPE" > scripts/tour-scope.txt
+          bash scripts/tour.sh walk
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.group6.outcome != 'skipped' }}
+        timeout-minutes: 5
+        with:
+          name: audit4-prebuilt-6-walk
+          path: build/tour
+          if-no-files-found: warn
+      - name: 7 walk (10 selected methods)
+        id: group7
+        if: ${{ !cancelled() && steps.products.outcome == 'success' }}
+        timeout-minutes: 40
+        env:
+          TOUR_SCOPE: >-
+            FileManagerUITests/BrowserChromeUITests/testAutomaticPaginationLoadsTheNextPageAfterSwiping,FileManagerUITests/BrowserChromeUITests/testBackAndForwardFromTheWebPageEdges,FileManagerUITests/BrowserChromeUITests/testOverviewAddressSwipeCollapsingBarsAndReader,FileManagerUITests/ExplorerSearchUITests/testEmptySearchSelectionAboveKeyboardCanExpandAndClear,FileManagerUITests/LookTour/testFolderPictureAndPalette,FileManagerUITests/LookTour/testReported,FileManagerUITests/LookTour/testTitles,FileManagerUITests/ScreenTour/testPlayers,FileManagerUITests/ThumbnailEditorUITests/testSavedAlbumThumbnailReopensWithoutChangingOriginal,FileManagerUITests/WorkspaceUITests/testConcealedEntryAndUnsavedDraftSurviveBackgroundLock
+        run: |
+          rm -rf build/units build/tour
+          printf '%s\n' "$TOUR_SCOPE" > scripts/tour-scope.txt
+          bash scripts/tour.sh walk
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.group7.outcome != 'skipped' }}
+        timeout-minutes: 5
+        with:
+          name: audit4-prebuilt-7-walk
+          path: build/tour
+          if-no-files-found: warn
+      - name: 8 walk (10 selected methods)
+        id: group8
+        if: ${{ !cancelled() && steps.products.outcome == 'success' }}
+        timeout-minutes: 40
+        env:
+          TOUR_SCOPE: >-
+            FileManagerUITests/BrowserChromeUITests/testBackAndForwardAcrossTabs,FileManagerUITests/BrowserChromeUITests/testBlockingAnOpenedPopupUsesItsFirstRedirectAddressAndWebsiteScope,FileManagerUITests/BrowserChromeUITests/testReturningFromHomeWithWebKeyboardKeepsDraftAndBottomOfPageUsable,FileManagerUITests/LookTour/testAlbumsAndPickers,FileManagerUITests/LookTour/testKeysAndCorners,FileManagerUITests/LookTour/testSessions,FileManagerUITests/LookTour/testUnlock,FileManagerUITests/ScreenTour/testViewersAndSettings,FileManagerUITests/ThumbnailFramePlaybackUITests/testFramesTransportAdvancesThenPausesWithoutLeavingFramesMode,FileManagerUITests/WorkspaceUITests/testDoubleTapSeeksBarsHideAndPullDownCloses
+        run: |
+          rm -rf build/units build/tour
+          printf '%s\n' "$TOUR_SCOPE" > scripts/tour-scope.txt
+          bash scripts/tour.sh walk
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.group8.outcome != 'skipped' }}
+        timeout-minutes: 5
+        with:
+          name: audit4-prebuilt-8-walk
+          path: build/tour
+          if-no-files-found: warn
