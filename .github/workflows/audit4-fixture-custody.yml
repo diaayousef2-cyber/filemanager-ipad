@@ -1,0 +1,34 @@
+name: Audit4 fixture generator custody
+on:
+  push:
+    branches: ['bench/audit4-fixture-custody']
+permissions:
+  contents: read
+jobs:
+  custody:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify space-containing encoder path and failed generation custody
+        run: |
+          d=$(mktemp -d)
+          trap 'rm -rf "$d"' EXIT
+          mkdir -p "$d/a10" "$d/webm" "$d/bin space"
+          cp Tests/Fixtures/Streams/generate-a10.sh Tests/Fixtures/Streams/generate-webm.sh "$d/"
+          printf 'original' > "$d/a10/keep"
+          printf 'original' > "$d/webm/keep"
+          printf '#!/bin/sh\nprintf called > "$MARKER"\nexit 43\n' > "$d/bin space/ffmpeg"
+          chmod +x "$d/bin space/ffmpeg"
+          export FFMPEG="$d/bin space/ffmpeg" MARKER="$d/invoked"
+          for name in a10 webm; do
+            rm -f "$MARKER"
+            set +e
+            bash "$d/generate-$name.sh"
+            rc=$?
+            set -e
+            test "$rc" = 43
+            test "$(cat "$MARKER")" = called
+            test "$(cat "$d/$name/keep")" = original
+            echo "$name override invoked; failed conversion preserved fixture"
+          done
+          test -z "$(find "$d" -maxdepth 1 -name '.a10-stage.*' -print)"
