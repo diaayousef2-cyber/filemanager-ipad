@@ -15,6 +15,8 @@ final class WebPageContainer: UIView {
     private var barsShown = true
     private var needsForegroundRestore = false
     private var priorSize: CGSize = .zero
+    private var pageAccessible = true
+    private var accessibilityUpdateNeeded = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -22,7 +24,11 @@ final class WebPageContainer: UIView {
     }
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func show(_ view: WKWebView) {
+    func show(_ view: WKWebView, accessible: Bool = true) {
+        if pageAccessible != accessible {
+            pageAccessible = accessible
+            if accessible { accessibilityUpdateNeeded = true; setNeedsLayout() }
+        }
         guard view.fullscreenState == .notInFullscreen, web !== view || view.superview !== self else { return }
         resized?()
         subviews.forEach { $0.removeFromSuperview() }
@@ -35,6 +41,7 @@ final class WebPageContainer: UIView {
         if !bounds.isEmpty, view.frame != bounds { view.frame = bounds }
         addSubview(view)
         priorSize = bounds.size
+        accessibilityUpdateNeeded = true
         setNeedsLayout()
     }
 
@@ -81,6 +88,7 @@ final class WebPageContainer: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        if window != nil { accessibilityUpdateNeeded = true }
         let scene = window?.windowScene
         if scene !== observedScene {
             let center = NotificationCenter.default
@@ -121,12 +129,24 @@ final class WebPageContainer: UIView {
                 if !web.containsFirstResponder {
                     web.removeFromSuperview()
                     insertSubview(web, at: 0)
+                    accessibilityUpdateNeeded = true
                 }
             }
             if web.frame != bounds { web.frame = bounds }
             if restoring { web.setNeedsLayout(); web.scrollView.setNeedsLayout(); web.setNeedsDisplay() }
         }
         applyInsets()
+        // The visible page can now be a different remote accessibility subtree even when its
+        // viewport and native hit regions are unchanged. Tell UIKit after mounting and layout,
+        // once, without moving VoiceOver focus or notifying again on every scroll/resize.
+        if accessibilityUpdateNeeded, pageAccessible {
+            accessibilityUpdateNeeded = false
+            DispatchQueue.main.async { [weak self, weak web] in
+                guard let self, let web, self.pageAccessible, self.window != nil,
+                      web.superview === self, !self.bounds.isEmpty, web.fullscreenState == .notInFullscreen else { return }
+                UIAccessibility.post(notification: .layoutChanged, argument: nil)
+            }
+        }
     }
 }
 

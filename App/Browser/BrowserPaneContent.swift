@@ -12,11 +12,12 @@ struct BrowserPaneContent: View {
 
     var body: some View {
         let start = model.showsStartPage(tab), page = model.page(tab)
+        let showsWeb = !start && page.article == nil && page.error == nil && page.blocked == nil
         ZStack {
             if let web = model.displayedWebView(tab) {
-                WebSurface(view: web, bars: model.bars, topInset: topInset)
-                    .opacity(start || page.article != nil || page.error != nil || page.blocked != nil ? 0 : 1)
-                    .accessibilityHidden(start || page.article != nil || page.error != nil || page.blocked != nil)
+                WebSurface(view: web, bars: model.bars, topInset: topInset, visible: showsWeb)
+                    .opacity(showsWeb ? 1 : 0)
+                    .accessibilityHidden(!showsWeb)
                     #if DEBUG && targetEnvironment(simulator)
                     .overlay(alignment: .leading) {
                         if PopupFixtureHitProbe.enabled { PopupFixtureHitProbe(web: web).frame(width: 1, height: 1) }
@@ -91,11 +92,12 @@ struct WebSurface: UIViewRepresentable {
     let bars: BrowserBars
     /// All the room the bars take when they show.
     var topInset: CGFloat = 0
+    var visible: Bool = true
 
     func makeUIView(context: Context) -> WebPageContainer { WebPageContainer() }
 
     func updateUIView(_ container: WebPageContainer, context: Context) {
-        container.show(view)
+        container.show(view, accessible: visible)
         container.follow(bars, inset: topInset)
     }
 }
