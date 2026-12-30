@@ -1,0 +1,12 @@
+.DS_Store
+.build/
+DerivedData/
+build/
+.tools/
+.test-results/
+*.xcodeproj/
+*.xcworkspace/
+*.ipa
+*.xcuserstate
+__pycache__/
+*.py[cod]
