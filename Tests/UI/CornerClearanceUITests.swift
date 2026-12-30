@@ -1,0 +1,268 @@
+import XCTest
+
+/// No button of any screen lies under the browser or the lock button. Opened as a person does, with every animation: the
+/// fault this looks for came from how viewers grow out of their tiles. Only made-up files, and a made-up passcode.
+@MainActor final class CornerClearanceUITests: TourCase {
+    override var requiresControls: Bool { true }
+    private static let corners = ["library.lock", "explorer.browser", "browser.files"]
+    private static let kinds = ["Note.txt", "Book.pdf", "Page.html", "Pack.zip", "Letter.rtfd.unknown", "Long.log", "Photo.jpg", "Song.wav", "Film.mp4"]
+
+    private func wait(_ seconds: TimeInterval) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
+    private func begin(privately: Bool) {
+        start(["--look-ui-fixture", "--kinds-ui-fixture"]); app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["item.Projects"].firstMatch.waitForExistence(timeout: 60)); wait(3)
+        guard privately else { return }
+        for name in ["Projects", "Pictures", "Documents", "Projects"] { open(name); tap("Parent folder") }
+        open("Downloads"); wait(1)
+        func enter() { for digit in "246813" { app.buttons["passcode.key.\(digit)"].tap() } }
+        enter()
+        if app.staticTexts["Enter It Again"].waitForExistence(timeout: 5) { enter() }
+        XCTAssertTrue(app.buttons["library.lock"].firstMatch.waitForExistence(timeout: 20), "the private library did not open")
+        open("Public")
+    }
+    private func openKinds() {
+        open("Projects"); open("Every kind")
+        XCTAssertTrue(app.navigationBars["Every kind"].waitForExistence(timeout: 10))
+        // A full-width grid groups large video and photo tiles above the documents.
+        // Use the compact list so the same fixtures are reachable in both orientations.
+        useLayout("List")
+    }
+    private func useLayout(_ title: String) {
+        // Command can stay down in the simulator and turn taps into selection.
+        tap("explorer.view")
+        app.buttons[title].firstMatch.tap()
+        settle()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.9)).tap()
+        settle()
+    }
+
+    private func visible(_ id: String) -> Step {
+        let target = find(id)
+        if target.element.exists { return target }
+        let list = app.collectionViews["explorer.items"].firstMatch
+        if list.exists {
+            list.swipeDown(); settle()
+            for _ in 0..<3 where !target.element.exists { list.swipeUp(); settle() }
+        }
+        return target
+    }
+
+    /// Everything that can be pressed, and the search fields, against the two corners.
+    private func clear(_ page: String, coveredExplorer: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
+        guard let tree = try? app.snapshot() else { XCTFail("no picture of " + page, file: file, line: line); return }
+        var buttons: [any XCUIElementSnapshot] = []
+        var coveredRows: [String] = []
+        func collect(_ element: any XCUIElementSnapshot, explorer: Bool = false) {
+            let explorer = explorer || element.identifier == "explorer.items"
+            if coveredExplorer, explorer, coveredRows.count < 5, element.identifier.hasPrefix("item.") { coveredRows.append(element.identifier) }
+            if [.button, .menuButton, .popUpButton, .searchField, .switch, .slider].contains(element.elementType), element.frame.width > 1, element.frame.height > 1 { buttons.append(element) }
+            for child in element.children { collect(child, explorer: explorer) }
+        }
+        collect(tree)
+        if coveredExplorer {
+            XCTAssertTrue(coveredRows.isEmpty, page + ": covered file rows are still exposed: " + coveredRows.prefix(5).joined(separator: ", "), file: file, line: line)
+        }
+        let places = buttons.filter { Self.corners.contains($0.identifier) }
+        XCTAssertFalse(places.isEmpty, page + ": no corner button at all", file: file, line: line)
+        for corner in places {
+            for button in buttons where !Self.corners.contains(button.identifier) {
+                let shared = button.frame.intersection(corner.frame)
+                // The glass of two neighbours may touch.
+                guard !shared.isNull, shared.width > 3, shared.height > 3 else { continue }
+                XCTFail("\(page): “\(button.identifier.isEmpty ? button.label : button.identifier)” \(button.frame) lies under \(corner.identifier) \(corner.frame)", file: file, line: line)
+                shoot("under a corner, " + page)
+            }
+        }
+    }
+    /// Done does what it says and does not lock.
+    private func closeViewer(_ page: String, privately: Bool) {
+        let done = app.buttons["preview.done"].firstMatch
+        if done.exists {
+            XCTAssertFalse(done.frame.isEmpty, page + ": Done has no tap target")
+            done.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        } else {
+            let canvas = playerCanvas(page), close = visiblePlayerClose(page)
+            close.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(canvas.waitForNonExistence(timeout: 8), page + ": the actual player did not close")
+        }
+        wait(1)
+        if privately { XCTAssertTrue(app.buttons["library.lock"].firstMatch.exists, page + ": Done locked the library") }
+        XCTAssertTrue(app.navigationBars["Every kind"].waitForExistence(timeout: 8), page + " did not close")
+        XCTAssertTrue(done.waitForNonExistence(timeout: 6), page + " viewer stayed open")
+    }
+    private func playerCanvas(_ page: String) -> XCUIElement {
+        app.descendants(matching: .any)["player.canvas." + page].firstMatch
+    }
+    private func visiblePlayerClose(_ page: String) -> XCUIElement {
+        let canvas = playerCanvas(page), close = app.buttons["player.close"].firstMatch
+        XCTAssertTrue(canvas.waitForExistence(timeout: 8), page + ": the actual player opened")
+        if !close.exists { canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap() }
+        XCTAssertTrue(close.waitForExistence(timeout: 6), page + ": a tap must reveal the player's close button")
+        return close
+    }
+    private func exercisePhotoChrome(_ page: String) {
+        let canvas = playerCanvas(page), close = visiblePlayerClose(page)
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 6), "the photo's controls hide on a deliberate tap")
+        XCTAssertTrue(canvas.exists, "hiding controls did not close the photo")
+        shoot("photo controls hidden")
+        canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap()
+        XCTAssertTrue(close.waitForExistence(timeout: 6), "a second real tap reveals the controls")
+    }
+    private func viewers(privately: Bool) {
+        for kind in Self.kinds {
+            visible("item." + kind).tap(); wait(1.6)
+            if kind == "Photo.jpg" { exercisePhotoChrome(kind) }
+            else if kind == "Song.wav" || kind == "Film.mp4" {
+                _ = visiblePlayerClose(kind)
+                // This walk checks visible controls. A video still hides its controls while playing;
+                // pause with its real Play/Pause button before measuring and closing it.
+                if kind == "Film.mp4" {
+                    let play = app.buttons["player.play"].firstMatch
+                    if !play.exists { _ = visiblePlayerClose(kind) }
+                    XCTAssertTrue(play.waitForExistence(timeout: 6))
+                    if play.label == "Pause" { play.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+                    let paused = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Play"), object: play)
+                    XCTAssertEqual(XCTWaiter.wait(for: [paused], timeout: 6), .completed)
+                }
+            }
+            clear(kind, coveredExplorer: true)
+            closeViewer(kind, privately: privately)
+        }
+    }
+
+    func testPrivateViewers() { begin(privately: true); openKinds(); clear("folder"); viewers(privately: true) }
+    func testPublicViewers() { begin(privately: false); openKinds(); clear("folder"); viewers(privately: false) }
+    func testPrivateViewersUprightAndTurned() {
+        begin(privately: true); openKinds()
+        for kind in ["Note.txt", "Pack.zip", "Book.pdf"] {
+            XCUIDevice.shared.orientation = .landscapeLeft; wait(1.5)
+            visible("item." + kind).tap(); wait(1.6)
+            XCUIDevice.shared.orientation = .portrait; wait(2); clear(kind + " turned upright", coveredExplorer: true)
+            XCUIDevice.shared.orientation = .landscapeLeft; wait(2); clear(kind + " turned back", coveredExplorer: true)
+            closeViewer(kind, privately: true)
+        }
+        XCUIDevice.shared.orientation = .landscapeLeft
+    }
+    /// A film docked at the side the lock stands at, and at the other one.
+    func testPrivateViewersBesideADockedFilm() {
+        begin(privately: true); openKinds()
+        visible("item.Film.mp4").tap(); wait(1.5); pause(); tap("player.picture"); wait(1.2)
+        for side in ["Dock Right", "Dock Left"] {
+            let more = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'picture.more.'")).firstMatch
+            if !more.exists { app.otherElements.matching(NSPredicate(format: "identifier BEGINSWITH 'picture.'")).firstMatch.tap(); settle() }
+            guard more.waitForExistence(timeout: 5) else { XCTFail("Missing picture menu"); return }
+            more.tap(); settle()
+            let dock = app.buttons[side].firstMatch
+            if dock.waitForExistence(timeout: 4) { dock.tap() } else { XCTFail("Missing dock action " + side); dismissPopover() }
+            wait(1.5); clear("folder, " + side)
+            for kind in ["Note.txt", "Pack.zip"] { visible("item." + kind).tap(); wait(1.6); clear(kind + ", " + side, coveredExplorer: true); closeViewer(kind, privately: true) }
+        }
+    }
+    func testPrivateScreensAndPanels() {
+        begin(privately: true); openKinds()
+        tap("explorer.select"); clear("select mode"); tap("explorer.done")
+        tap("explorer.view"); clear("view options"); dismissPopover()
+        tap("playlists.open"); clear("albums"); tap("Parent folder")
+        tap("place.settings"); clear("settings")
+        for page in ["appearance", "files", "playback", "downloads", "storage", "security", "backup"] {
+            tap("settings." + page); wait(0.6); clear("settings, " + page); tap("page.back")
+        }
+        tap("page.back")
+        tap("explorer.browser"); wait(1.5); clear("browser")
+        // UIKit can expose menu actions by their visible title alone.
+        for title in ["Bookmarks", "Reading List", "Browser Settings"] {
+            tap("browser.actions")
+            let choice = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", title)).firstMatch
+            XCTAssertTrue(choice.waitForExistence(timeout: 6), title)
+            choice.tap(); wait(0.8); clear(title); leave()
+        }
+        key("\\", [.command, .shift]); wait(1); clear("tab overview")
+        tap("overview.done"); tap("browser.files"); wait(1)
+        // Beside each other.
+        key("3", [.command, .option]); wait(1.5); clear("side by side")
+    }
+    /// The bars at the lower end of pages stand whole above the edge of the screen.
+    func testBottomBarsStandAboveTheEdge() {
+        begin(privately: false); openKinds()
+        let bottom = app.windows.allElementsBoundByIndex.map(\.frame.maxY).max() ?? 0
+        func whole(_ id: String, _ page: String) {
+            let button = app.buttons[id].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 8), page)
+            XCTAssertLessThanOrEqual(button.frame.maxY, bottom - 8, page + " is cut off by the lower edge"); shoot(page)
+        }
+        visible("item.Note.txt").tap(); wait(1.5); whole("text.look", "text bar")
+        let text = app.textViews["editor.text"].firstMatch
+        text.tap(); wait(1); tap("text.hideKeyboard"); wait(1); whole("text.look", "text bar after typing"); closeViewer("Note.txt", privately: false)
+        visible("item.Book.pdf").tap(); wait(1.5); whole("pdf.page", "pages of a PDF"); closeViewer("Book.pdf", privately: false)
+        visible("item.Long.log").tap(); wait(2.5); whole("pdf.page", "parts of a long text"); closeViewer("Long.log", privately: false)
+        tap("explorer.select"); visible("item.Note.txt").tap(); wait(0.6); whole("Share", "selection bar"); tap("explorer.done")
+    }
+
+    // MARK: Open With
+
+    func testOpenWith() {
+        begin(privately: true); openKinds()
+        func choose(_ kind: String) {
+            let menu = app.buttons["Open With"].firstMatch
+            XCTAssertTrue(menu.waitForExistence(timeout: 6)); menu.tap(); settle()
+            let choice = app.buttons[kind].firstMatch
+            XCTAssertTrue(choice.waitForExistence(timeout: 6), kind); choice.tap(); wait(1.8)
+        }
+        visible("item.Scan.dat").press(forDuration: 1.1); choose("PDF")
+        XCTAssertTrue(app.buttons["pdf.page"].firstMatch.waitForExistence(timeout: 8), "a PDF without its name"); shoot("open with pdf")
+        tap("preview.more"); choose("Video")
+        XCTAssertTrue(app.staticTexts["This Cannot Be Played"].firstMatch.waitForExistence(timeout: 15)); clear("cannot be played", coveredExplorer: true); shoot("open with wrong")
+        choose("PDF"); XCTAssertTrue(app.buttons["pdf.page"].firstMatch.waitForExistence(timeout: 8), "from where it failed")
+        tap("preview.more"); app.buttons["Open With"].firstMatch.tap(); settle(); app.buttons["Always Open This Way"].firstMatch.tap(); wait(1.5)
+        closeViewer("Scan.dat", privately: true)
+        visible("item.Scan.dat").tap(); XCTAssertTrue(app.buttons["pdf.page"].firstMatch.waitForExistence(timeout: 8), "it stays a PDF")
+        closeViewer("Scan.dat", privately: true)
+        visible("item.Page.html").press(forDuration: 1.1); choose("Text")
+        XCTAssertTrue(app.textViews["editor.text"].firstMatch.waitForExistence(timeout: 8)); shoot("source of a page"); closeViewer("Page.html", privately: true)
+        visible("item.Page.html").press(forDuration: 1.1); choose("Picture")
+        XCTAssertTrue(app.staticTexts["Cannot Show This File"].firstMatch.waitForExistence(timeout: 8)); shoot("no picture")
+    }
+
+    // MARK: Swiping over files
+
+    func testSwipesChooseAndLetGo() {
+        start(["--look-ui-fixture"]); app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["item.Pictures"].firstMatch.waitForExistence(timeout: 60)); wait(3)
+        open("Pictures")
+        func landscape(_ index: Int) -> XCUICoordinate { app.descendants(matching: .any)["item.Landscape \(index).jpg"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)) }
+        func swipe(_ first: Int, _ last: Int) { landscape(first).press(forDuration: 0.02, thenDragTo: landscape(last), withVelocity: 500, thenHoldForDuration: 0.2); settle() }
+        func chosen(_ count: Int, _ step: String) { XCTAssertTrue(app.staticTexts["\(count) Selected"].firstMatch.waitForExistence(timeout: 4), step); shoot(step) }
+        for look in ["1", "2"] {
+            useLayout(look == "1" ? "Icons" : "List")
+            if look == "1" {
+                // Keep the swipe clear of the floating selection bar at the bottom.
+                app.collectionViews["explorer.items"].firstMatch.swipeUp()
+                settle()
+            }
+            let one = find("item.Landscape 1.jpg").element.frame
+            let three = find("item.Landscape 3.jpg").element.frame
+            if look == "1" { XCTAssertGreaterThan(three.minX, one.maxX) }
+            else { XCTAssertGreaterThan(three.minY, one.maxY) }
+            tap("explorer.select")
+            if look == "1" {
+                swipe(1, 3); chosen(3, "icons: a swipe chooses")
+                swipe(2, 3); chosen(1, "icons: begun on a chosen one it lets go")
+                swipe(4, 1); chosen(4, "icons: over a chosen one it chooses")
+            } else {
+                // A lateral start belongs to the explicit one-finger List sweep; a straight vertical start scrolls.
+                func across(_ first: Int, _ last: Int) {
+                    let from = app.descendants(matching: .any)["item.Landscape \(first).jpg"].firstMatch, to = app.descendants(matching: .any)["item.Landscape \(last).jpg"].firstMatch
+                    from.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).press(forDuration: 0.02, thenDragTo: to.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)), withVelocity: 500, thenHoldForDuration: 0.2); settle()
+                }
+                across(1, 3); chosen(3, "list: a swipe chooses")
+                across(1, 2); chosen(1, "list: begun on a chosen one it lets go")
+                let top = find("item.Landscape 1.jpg").element, y = top.frame.midY
+                swipe(3, 1)
+                chosen(1, "list: a vertical swipe does not change selection")
+                XCTAssertTrue(!top.exists || top.frame.midY < y - 20, "the vertical swipe scrolls the list")
+            }
+            tap("explorer.done")
+        }
+    }
+}
