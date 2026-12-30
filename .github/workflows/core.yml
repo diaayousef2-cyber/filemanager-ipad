@@ -1,0 +1,54 @@
+name: Core tests on macOS 26
+# Only the core package: it runs on the Mac itself and needs no iPadOS SDK. The IPA is always built with Xcode 27.
+on:
+  push:
+    branches: ['core/**']
+permissions:
+  contents: read
+concurrency:
+  group: core-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  core:
+    runs-on: macos-26
+    # The scale opt-in creates 1,010,000 real synthetic files; allow cold compile, filesystem work and cleanup time.
+    timeout-minutes: ${{ github.ref == 'refs/heads/core/audit29-native-optins' && 90 || 30 }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sw_vers; xcodebuild -version; swift --version
+      - name: All core tests
+        if: github.ref != 'refs/heads/core/audit29-native-optins'
+        env:
+          FM_RECOVERY_FIXTURE_PATH: ${{ runner.temp }}/fm-native-${{ github.run_id }}-${{ github.run_attempt }}
+        run: swift test --package-path Packages/FileManagerCore
+      - name: Native scale and recovery opt-ins (exact two)
+        if: github.ref == 'refs/heads/core/audit29-native-optins'
+        env:
+          FM_LARGE_LIBRARY: "1"
+          FM_RECOVERY_FIXTURE_PATH: ${{ runner.temp }}/fm-native-optin-${{ github.run_id }}-${{ github.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h "$RUNNER_TEMP"
+          log="$RUNNER_TEMP/fm-native-optins.log"
+          swift test --package-path Packages/FileManagerCore --filter 'OutsideNamesTests/testMoreThanHalfAMillionFilesAreListedSearchedAndCounted|RecoveryInteropTests/testProduceNativeRecoveryBackup' 2>&1 | tee "$log"
+          # SwiftPM can return success for a filtered or skipped test. Require actual Apple XCTest pass records.
+          expected=(
+            'FileManagerCoreTests.OutsideNamesTests testMoreThanHalfAMillionFilesAreListedSearchedAndCounted'
+            'FileManagerCoreTests.RecoveryInteropTests testProduceNativeRecoveryBackup'
+          )
+          for test in "${expected[@]}"; do
+            count=$(grep -Fc "Test Case '-[$test]' passed (" "$log" || true)
+            if [[ "$count" != 1 ]]; then
+              echo "::error::Expected exactly one XCTest pass for $test (found $count)"
+              exit 1
+            fi
+          done
+          passes=$(grep -Ec '^Test Case .* passed \(' "$log" || true)
+          if [[ "$passes" != 2 ]] || grep -Eq '^Test Case .* (failed|skipped) \(' "$log"; then
+            echo "::error::Expected exactly two passed XCTest methods, no skips or failures"
+            exit 1
+          fi
+          grep -Eq '^[[:space:]]*Executed 2 tests, with 0 failures \(0 unexpected\)' "$log"
+          test -s "$FM_RECOVERY_FIXTURE_PATH/Expected.json"
+          echo "Verified both native opt-ins: 2 passed, 0 skipped, 0 failed. Recovery fixture produced in runner.temp."
