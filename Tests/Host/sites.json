@@ -1,0 +1,387 @@
+[
+{
+"name": "jw-cdn",
+"url": "https://cdn.jwplayer.com/manifests/pZxWPRg4.m3u8",
+"quality": "Up to 720p"
+},
+{
+"name": "wmspanel-hls",
+"url": "https://cf-sf-video.wmspanel.com/local/raw/BigBuckBunny_320x180.mp4/playlist.m3u8",
+"quality": "Up to 720p"
+},
+{
+"name": "wmspanel-dash",
+"url": "https://cf-sf-video.wmspanel.com/local/raw/BigBuckBunny_320x180.mp4/manifest.mpd",
+"quality": "Up to 720p"
+},
+{
+"name": "videojs-webvtt",
+"url": "https://d2zihajmogu5jn.cloudfront.net/hls-webvtt/master.m3u8",
+"quality": "Up to 720p"
+},
+{
+"name": "videojs-sintel-dash",
+"url": "https://d2zihajmogu5jn.cloudfront.net/sintel_dash/sintel_vod.mpd",
+"quality": "Up to 720p"
+},
+{
+"name": "videojs-aes-init",
+"url": "https://d2zihajmogu5jn.cloudfront.net/encrypted-init-segment/master.m3u8",
+"quality": "Up to 720p"
+},
+{
+"name": "videojs-tsfmp4",
+"url": "https://d2zihajmogu5jn.cloudfront.net/ts-fmp4/index.m3u8",
+"quality": "Up to 720p"
+},
+{
+"name": "vidstack-hls",
+"url": "https://d3mfda3gpj3dw1.cloudfront.net/vn2LvEps745ShGtQ/master.m3u8",
+"quality": "Up to 720p"
+},
+{
+"name": "vidstack-dash",
+"url": "https://d3mfda3gpj3dw1.cloudfront.net/vn9s0p86SVbJorX6/master.mpd",
+"quality": "Up to 720p"
+},
+{
+"name": "akamai-bbb-dash",
+"url": "https://dash.akamaized.net/akamai/bbb_30fps/bbb_30fps.mpd",
+"quality": "Up to 720p"
+},
+{
+"name": "akamai-timeline",
+"url": "https://dash.akamaized.net/dash264/TestCases/1c/qualcomm/2/MultiRate.mpd",
+"quality": "Up to 720p"
+},
+{
+"name": "theoplayer",
+"url": "https://demo.theoplayer.com/hubfs/videos/natgeo/playlist.m3u8",
+"quality": "Up to 720p"
+},
+{
+"name": "apple-ts",
+"url": "https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_ts/master.m3u8",
+"quality": "Up to 720p"
+},
+{
+"name": "apple-fmp4",
+"url": "https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_fmp4/master.m3u8",
+"quality": "Up to 720p"
+},
+{
+"name": "apple-hevc",
+"url": "https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_adv_example_hevc/master.m3u8",
+"quality": "Up to 720p"
+},
+{
+"name": "apple-dv-atmos",
+"url": "https://devstreaming-cdn.apple.com/videos/streaming/examples/adv_dv_atmos/main.m3u8",
+"quality": "Up to 720p"
+},
+{
+"name": "apple-av1",
+"url": "https://devstreaming-cdn.apple.com/videos/streaming/examples/av1-sample/av1-sample.m3u8",
+"quality": "Up to 720p"
+},
+{
+"name": "apple-16x9-range",
+"url": "https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_16x9/bipbop_16x9_variant.m3u8",
+"quality": "Up to 720p"
+},
+{
+"name": "paristech-list",
+"url": "https://download.tsi.telecom-paristech.fr/gpac/DASH_CONFORMANCE/TelecomParisTech/mp4-main-single/mp4-main-single-mpd-AV-NBS.mpd",
+"quality": "Up to 720p"
+},
+{
+"name": "paristech-periods",
+"url": "https://download.tsi.telecom-paristech.fr/gpac/DASH_CONFORMANCE/TelecomParisTech/mp4-live-periods/mp4-live-periods-mpd.mpd",
+"quality": "Up to 720p"
+},
+{
+"name": "dashif-vod",
+"url": "https://livesim2.dashif.org/vod/testpic_2s/cea608.mpd",
+"quality": "Up to 720p"
+},
+{
+"name": "axinom",
+"url": "https://media.axprod.net/TestVectors/v7-Clear/Manifest.mpd",
+"quality": "Up to 720p"
+},
+{
+"name": "axinom-periods",
+"url": "https://media.axprod.net/TestVectors/v7-Clear/Manifest_MultiPeriod.mpd",
+"quality": "Up to 720p"
+},
+{
+"name": "dolby-hls",
+"url": "https://ott.dolby.com/OnDelKits/Dolby_Vision_Online_Delivery_Kit/v2/test_signals/clear/P8_1_25/master.m3u8",
+"quality": "Up to 720p"
+},
+{
+"name": "jwtest-elephants",
+"url": "https://playertest.longtailvideo.com/adaptive/elephants_dream_v4/index.m3u8",
+"quality": "Up to 720p"
+},
+{
+"name": "jwtest-aes",
+"url": "https://playertest.longtailvideo.com/adaptive/oceans_aes/oceans_aes.m3u8",
+"quality": "Up to 720p"
+},
+{
+"name": "smooth",
+"url": "https://playready.directtaps.net/smoothstreaming/SSWSS720H264/SuperSpeedway_720.ism/Manifest",
+"quality": "Up to 720p"
+},
+{
+"name": "bbc-elephants",
+"url": "https://rdmedia.bbc.co.uk/elephants_dream/1/client_manifest-all.mpd",
+"quality": "Up to 720p"
+},
+{
+"name": "vnova",
+"url": "https://s3.eu-west-1.amazonaws.com/origin-prod-lon-v-nova.com/lcevcDualTrack/1080p30_4Mbps_no_dR/master.mpd",
+"quality": "Up to 720p"
+},
+{
+"name": "google-tears",
+"url": "https://storage.googleapis.com/wvmedia/clear/h264/tears/tears.mpd",
+"quality": "Up to 720p"
+},
+{
+"name": "google-vp9",
+"url": "https://storage.googleapis.com/shaka-demo-assets/sintel/dash.mpd",
+"quality": "Up to 720p"
+},
+{
+"name": "test-streams.mux.dev",
+"url": "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8",
+"quality": "Up to 720p"
+},
+{
+"name": "yt-dash-mse-test.commondatastorage.googleapis.com",
+"url": "https://yt-dash-mse-test.commondatastorage.googleapis.com/media/car-20120827-manifest.mpd",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-videos.trom.tf",
+"url": "https://videos.trom.tf/static/streaming-playlists/hls/66f5f78c-0eae-4244-9743-757459aa4dab/dcf8bc20-c803-415f-822b-5ca5a8485160-master.m3u8",
+"page": "https://videos.trom.tf/videos/watch/66f5f78c-0eae-4244-9743-757459aa4dab",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-tube.schule.social",
+"url": "https://tube.schule.social/static/streaming-playlists/hls/723f1619-7425-4114-8166-c84a5918cd9c/77db8904-8867-4f62-9bea-8a94275d66b1-master.m3u8",
+"page": "https://tube.schule.social/videos/watch/723f1619-7425-4114-8166-c84a5918cd9c",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-toobnix.org",
+"url": "https://toobnix.org/static/streaming-playlists/hls/40456abd-6498-47d7-902c-40cbbb410ff6/c4d93d23-8d76-40ab-9559-61d04ebad259-master.m3u8",
+"page": "https://toobnix.org/videos/watch/40456abd-6498-47d7-902c-40cbbb410ff6",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-peertube.watch",
+"url": "https://peertubewatch.b-cdn.net/streaming-playlists/hls/30c42d65-fbc1-4d88-ae70-e0ff4e1bddb7/8f49ceec-5ff1-4883-8f19-59954574d491-master.m3u8",
+"page": "https://peertube.watch/videos/watch/30c42d65-fbc1-4d88-ae70-e0ff4e1bddb7",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-lone.earth",
+"url": "https://cdn.lone.earth/streaming-playlists/hls/a47f27bc-777e-4cf9-98eb-4ca6bcc25988/502dcafd-e06f-48c9-91dd-e2519ad1efca-master.m3u8",
+"page": "https://lone.earth/videos/watch/a47f27bc-777e-4cf9-98eb-4ca6bcc25988",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-tube.picasoft.net",
+"url": "https://tube.picasoft.net/static/streaming-playlists/hls/9414bedb-ee55-4a7b-bbdf-786ba057bccc/0cd83a6c-a851-4faf-a7a0-f2f9ba010183-master.m3u8",
+"page": "https://tube.picasoft.net/videos/watch/9414bedb-ee55-4a7b-bbdf-786ba057bccc",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-videos.shmalls.pw",
+"url": "https://videos.shmalls.pw/static/streaming-playlists/hls/1f369b0d-2515-42e6-ad45-d581b09875c6/003bba24-344e-4e4f-adca-d34630a86aca-master.m3u8",
+"page": "https://videos.shmalls.pw/videos/watch/1f369b0d-2515-42e6-ad45-d581b09875c6",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-media.outline.rocks",
+"url": "https://cdn.f-h.co/media.outline.rocks-playlists/hls/beb62856-6224-4e1c-bdb3-38172d339ec3/7b7c4b9d-0877-4251-a0d0-f5cc6be9ab50-master.m3u8",
+"page": "https://media.outline.rocks/videos/watch/beb62856-6224-4e1c-bdb3-38172d339ec3",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-autonomy.tube",
+"url": "https://autonomy.tube/static/streaming-playlists/hls/948e8e27-ef7d-4e15-8b88-1c6272bf4b9e/0f9d02f2-3a18-4ba8-9d59-bd5aba229410-master.m3u8",
+"page": "https://autonomy.tube/videos/watch/948e8e27-ef7d-4e15-8b88-1c6272bf4b9e",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-www.yiny.org",
+"url": "https://www.yiny.org/static/streaming-playlists/hls/f7a13497-3b69-4fb7-a965-56573c2350fb/30d3cf92-4d95-45f1-8f06-432a9796ad5b-master.m3u8",
+"page": "https://www.yiny.org/videos/watch/f7a13497-3b69-4fb7-a965-56573c2350fb",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-phpc.tv",
+"url": "https://static.phpc.tv/streaming-playlists:hls/08052813-b5a2-4039-bc17-ae861ef9a63c/2b5e5524-a078-4be0-b8c1-2bf722869c76-master.m3u8",
+"page": "https://phpc.tv/videos/watch/08052813-b5a2-4039-bc17-ae861ef9a63c",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-peertube.dynlinux.io",
+"url": "https://peertube.dynlinux.io/static/streaming-playlists/hls/1d4243a7-3135-4edf-a925-9e03064dd643/master.m3u8",
+"page": "https://peertube.dynlinux.io/videos/watch/1d4243a7-3135-4edf-a925-9e03064dd643",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-techlore.tv",
+"url": "https://techlore-peertube.s3.eu-central-003.backblazeb2.com/streaming-playlists/hls/6a83a4d5-7c7a-4e43-8e92-32d8e8506762/b8ff1dad-eec6-4000-af74-8fa97ca21368-master.m3u8",
+"page": "https://techlore.tv/videos/watch/6a83a4d5-7c7a-4e43-8e92-32d8e8506762",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-peertube.touhoppai.moe",
+"url": "https://peertube.touhoppai.moe/static/streaming-playlists/hls/3fe3ae4c-0d1d-4a3d-9dc5-df902e6fad3f/997d0b90-5f6a-43ba-8201-2afc1efc6da2-master.m3u8",
+"page": "https://peertube.touhoppai.moe/videos/watch/3fe3ae4c-0d1d-4a3d-9dc5-df902e6fad3f",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-media.fsfe.org",
+"url": "https://media.fsfe.org/static/streaming-playlists/hls/e638efca-4ce3-4a50-ad18-88159b2d6d5f/5f134dfa-1a3a-4b59-ba57-36c6d52aa990-master.m3u8",
+"page": "https://media.fsfe.org/videos/watch/e638efca-4ce3-4a50-ad18-88159b2d6d5f",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-peertube.linuxrocks.online",
+"url": "https://peertube.linuxrocks.online/static/streaming-playlists/hls/2eac171b-01fd-466f-bd26-797ef2359dc5/5c8b12c7-5d29-415a-966a-11725f08df3d-master.m3u8",
+"page": "https://peertube.linuxrocks.online/videos/watch/2eac171b-01fd-466f-bd26-797ef2359dc5",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-peervideo.ru",
+"url": "https://peervideo.ru/static/streaming-playlists/hls/81737662-0b4f-4d88-ba3d-6356586b401f/d76d4233-297a-48c4-830c-735488acce68-master.m3u8",
+"page": "https://peervideo.ru/videos/watch/81737662-0b4f-4d88-ba3d-6356586b401f",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-peer.raise-uav.com",
+"url": "https://peer.raise-uav.com/static/streaming-playlists/hls/5452ab6c-2001-41a4-a30e-cbe24e28918c/79338727-5ac5-4233-bb16-e7f39206feb7-master.m3u8",
+"page": "https://peer.raise-uav.com/videos/watch/5452ab6c-2001-41a4-a30e-cbe24e28918c",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-tv.pirati.cz",
+"url": "https://tv.pirati.cz/static/streaming-playlists/hls/9422328c-bb2e-4a15-bc58-b117a4fd1ccb/4f955c8a-a095-4c4c-b19c-2b3cce03a644-master.m3u8",
+"page": "https://tv.pirati.cz/videos/watch/9422328c-bb2e-4a15-bc58-b117a4fd1ccb",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-videos.yesil.club",
+"url": "https://storage-for-videos-yesil-club.s3.us-west-002.backblazeb2.com/streaming-playlists/hls/193cd739-051d-4532-b2a9-d24f87b015b5/5c6a515e-14b4-4151-92d7-f65dfffd577a-master.m3u8",
+"page": "https://videos.yesil.club/videos/watch/193cd739-051d-4532-b2a9-d24f87b015b5",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-urbanists.video",
+"url": "https://cdn.urbanists.video/streaming-playlists/hls/d6fb2638-20a4-489d-840a-37ff512c8d11/6e5c2873-c1c8-42d3-a712-3e442bae21c5-master.m3u8",
+"page": "https://urbanists.video/videos/watch/d6fb2638-20a4-489d-840a-37ff512c8d11",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-video.liberta.vip",
+"url": "https://video.liberta.vip/static/streaming-playlists/hls/883dc20b-6860-435c-b258-321b33f16f9d/3a6b0108-6770-4e3b-baba-bdababf5fe27-master.m3u8",
+"page": "https://video.liberta.vip/videos/watch/883dc20b-6860-435c-b258-321b33f16f9d",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-video.monsieurbidouille.fr",
+"url": "https://cdn.octos3.fr/peertube-mrbi/streaming-playlists/hls/06df9c64-6dda-4a12-a8de-69fafd5f57d8/a9cf43d1-f94d-433f-9e6f-543fcb406e31-master.m3u8",
+"page": "https://video.monsieurbidouille.fr/videos/watch/06df9c64-6dda-4a12-a8de-69fafd5f57d8",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-video.adullact.org",
+"url": "https://cdn.octos3.fr/peertube-adullact/streaming-playlists/hls/7ab0a244-34b5-4c59-8f58-b37e2770ec52/04ffd345-b299-46df-88dd-ebc0ece0eb4f-master.m3u8",
+"page": "https://video.adullact.org/videos/watch/7ab0a244-34b5-4c59-8f58-b37e2770ec52",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-vod.newellijay.tv",
+"url": "https://vod.newellijay.tv/static/streaming-playlists/hls/e50e5f23-e120-4225-9ed0-c28565eb51de/c471add0-47e0-4cc6-8284-b00fd03412e2-master.m3u8",
+"page": "https://vod.newellijay.tv/videos/watch/e50e5f23-e120-4225-9ed0-c28565eb51de",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-peertube.fenarinarsa.com",
+"url": "https://peertube.fenarinarsa.com/static/streaming-playlists/hls/8f4473f6-7274-4ce0-bfa7-69d767c37a31/18cc90a6-3a1e-4c83-b87e-e665dfb78617-master.m3u8",
+"page": "https://peertube.fenarinarsa.com/videos/watch/8f4473f6-7274-4ce0-bfa7-69d767c37a31",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-videos.globenet.org",
+"url": "https://videos.globenet.org/static/streaming-playlists/hls/f2d16cad-2e6a-450d-8dde-af1e5cad7d24/3cafc1e1-1f71-4788-9158-2d266462a154-master.m3u8",
+"page": "https://videos.globenet.org/videos/watch/f2d16cad-2e6a-450d-8dde-af1e5cad7d24",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-peertube.heise.de",
+"url": "https://peertube.heise.de/__virtual/hls/hls/60f67c43-53ea-45d5-838d-732f55496e4d/585a29a2-f053-4658-9f25-b0846943dac7-master.m3u8",
+"page": "https://peertube.heise.de/videos/watch/60f67c43-53ea-45d5-838d-732f55496e4d",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-videos.lescommuns.org",
+"url": "https://videos.lescommuns.org/static/streaming-playlists/hls/ad9607e6-85f3-4768-a735-bb43f3112ba6/85a2e9bd-f8e1-4051-be96-ffb0bd3cc0b4-master.m3u8",
+"page": "https://videos.lescommuns.org/videos/watch/ad9607e6-85f3-4768-a735-bb43f3112ba6",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-video.dlearning.nl",
+"url": "https://video.dlearning.nl/static/streaming-playlists/hls/51e3b2ff-2385-4a88-a18e-3853dcb86d9a/224c775f-ce52-4136-b009-807b9287c536-master.m3u8",
+"page": "https://video.dlearning.nl/videos/watch/51e3b2ff-2385-4a88-a18e-3853dcb86d9a",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-peertube.semweb.pro",
+"url": "https://peertube-semwebpro-storage.s3.fr-par.scw.cloud/streaming/hls/b970350e-2d7a-4837-b6f1-cb809c77c9c9/1803fe67-6f86-4007-994e-04f5debc9fdd-master.m3u8",
+"page": "https://peertube.semweb.pro/videos/watch/b970350e-2d7a-4837-b6f1-cb809c77c9c9",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-friprogramvarusyndikatet.tv",
+"url": "https://friprogramvarusyndikatet.tv/static/streaming-playlists/hls/1621b26b-8071-4df3-8811-e8d34a646333/f0496a97-35a3-4441-9928-46d2121e908b-master.m3u8",
+"page": "https://friprogramvarusyndikatet.tv/videos/watch/1621b26b-8071-4df3-8811-e8d34a646333",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-video.osgeo.org",
+"url": "https://video.osgeo.org/static/streaming-playlists/hls/9f34c607-97d3-4b86-9f98-f12721244336/e1de90fa-e7e3-4aab-aed4-56eea596f404-master.m3u8",
+"page": "https://video.osgeo.org/videos/watch/9f34c607-97d3-4b86-9f98-f12721244336",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-tube.t-dose.org",
+"url": "https://tube.t-dose.org/static/streaming-playlists/hls/9c70a497-886d-4fba-b157-0c25329d59dd/329e809e-29f6-4e52-b82d-537d9c8470eb-master.m3u8",
+"page": "https://tube.t-dose.org/videos/watch/9c70a497-886d-4fba-b157-0c25329d59dd",
+"quality": "Up to 720p"
+},
+{
+"name": "peertube-digitalcourage.video",
+"url": "https://digitalcourage.video/static/streaming-playlists/hls/405c372a-304c-495b-b67f-6078de3f8df8/67803d1c-893a-44cf-88d0-24e833a41468-master.m3u8",
+"page": "https://digitalcourage.video/videos/watch/405c372a-304c-495b-b67f-6078de3f8df8",
+"quality": "Up to 720p"
+},
+{
+"name": "archive",
+"url": "https://archive.org/download/BigBuckBunny_124/Content/big_buck_bunny_720p_surround.mp4",
+"kind": "file"
+},
+{
+"name": "wikimedia",
+"url": "https://upload.wikimedia.org/wikipedia/commons/transcoded/c/c0/Big_Buck_Bunny_4K.webm/Big_Buck_Bunny_4K.webm.720p.vp9.webm",
+"kind": "file"
+}
+]
