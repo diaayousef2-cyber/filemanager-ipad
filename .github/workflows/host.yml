@@ -1,0 +1,91 @@
+name: Host and fuzz verification
+on:
+  push:
+    branches-ignore: ['wip/**', 'screens/**', 'core/**', 'bench/**', 'ipa/**']
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Host checks to run
+        type: choice
+        default: all
+        options: [all, host-package, downloads, downloads-retry, package, package-retry, package-scale, package-optins, repeatmovie, browserjs, shieldjs, tooling]
+permissions:
+  contents: read
+concurrency:
+  group: host-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  host-checks:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          apt-get update && apt-get install -y python3 python3-pip clang curl ffmpeg
+          curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs
+          python3 -m pip install --break-system-packages tree-sitter tree-sitter-swift -r WindowsRecovery/requirements.txt
+      - name: Simulator build-sharing contract
+        run: python3 Tests/Host/SimulatorPipelineProbe.py
+      - name: Selected host checks
+        shell: bash
+        env:
+          CHECK_SCOPE: ${{ inputs.scope || 'all' }}
+        run: |
+          case "$CHECK_SCOPE" in
+            all) python3 scripts/check.py --require-all ;;
+            host-package) python3 scripts/check.py --require-all --only host,package ;;
+            downloads) python3 Tests/Host/host_runner_tests.py && python3 scripts/host-swift-check.py --only downloads --jobs 3 --part-timeout 300 ;;
+            downloads-retry)
+              status=0
+              for part in saving center engine; do
+                python3 scripts/host-swift-check.py --only downloads --part "$part" --jobs 3 --part-timeout 300 || status=1
+              done
+              exit "$status"
+              ;;
+            package-retry) python3 scripts/host-swift-check.py --only tests --part "LibraryOperationsTests|OperationSupportTests" --jobs 3 ;;
+            package-scale) FM_LARGE_LIBRARY=1 python3 scripts/host-swift-check.py --only tests --part testMoreThanHalfAMillionFilesAreListedSearchedAndCounted --jobs 3 ;;
+            package-optins)
+              set -euo pipefail
+              # Use the actual distro runtime on Linux; do not replace the OS archive library.
+              apt-get install -y libarchive-dev
+              python3 - <<'PYTHON'
+          import ctypes
+          archive = ctypes.CDLL("libarchive.so.13")
+          for name in ("archive_version_string", "archive_liblz4_version", "archive_libzstd_version"):
+              version = getattr(archive, name)
+              version.restype = ctypes.c_char_p
+              actual = version()
+              if not actual:
+                  raise SystemExit(f"Missing native archive capability: {name}")
+              print(f"{name}: {actual.decode(errors='replace')}")
+          PYTHON
+              scratch="$(mktemp -d "$RUNNER_TEMP/fm-optins.XXXXXXXX")"
+              df -h "$scratch"
+              # Synthetic scale files and native backup belong exclusively to this disposable job.
+              export TMPDIR="$scratch" FM_LARGE_LIBRARY=1 FM_RECOVERY_FIXTURE_PATH="$scratch/native"
+              python3 scripts/host-swift-check.py --only tests --part 'testActualLZ4FrameAndTarMemberBytes|testActualZstandardFrameAndTarMemberBytes|testMoreThanHalfAMillionFilesAreListedSearchedAndCounted|testProduceNativeRecoveryBackup' --jobs 3 2>&1 | tee "$scratch/optins.log"
+              # A skipped or zero-case XCTest run may exit successfully; require all four actual case passes.
+              python3 - "$scratch/optins.log" <<'PYTHON'
+          import collections
+          import pathlib
+          import re
+          import sys
+          expected = {
+              "ExplorerDocumentTests.testActualLZ4FrameAndTarMemberBytes",
+              "ExplorerDocumentTests.testActualZstandardFrameAndTarMemberBytes",
+              "OutsideNamesTests.testMoreThanHalfAMillionFilesAreListedSearchedAndCounted",
+              "RecoveryInteropTests.testProduceNativeRecoveryBackup",
+          }
+          log = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
+          records = re.findall(r"(?m)^Test Case '([\w.]+)' (passed|failed|skipped)\b", log)
+          actual = collections.Counter(name for name, status in records if status == "passed")
+          if len(records) != len(expected) or actual != collections.Counter(expected):
+              raise SystemExit(f"Expected exactly four successful named XCTest cases; recorded {records!r}")
+          print("Verified all four opt-in selectors: four passed, zero skipped or failed")
+          PYTHON
+              ;;
+            package|repeatmovie|browserjs|shieldjs|tooling) python3 scripts/check.py --require-all --only "$CHECK_SCOPE" ;;
+            *) echo "Unknown host check scope" >&2; exit 2 ;;
+          esac

@@ -1,0 +1,66 @@
+name: Screen tour
+on:
+  push:
+    branches: ['screens/**']
+permissions:
+  contents: read
+concurrency:
+  group: screens-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  # Pictures of the screens and a recording, on an iPad simulator with made-up files. Each part has a Mac of its own
+  # and saves its result whatever happens to the others. scripts/tour-parts.json says what each one runs (scripts/tour.sh).
+  parts:
+    runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.read.outputs.list }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: read
+        run: echo "list=$(jq -c . scripts/tour-parts.json)" >> "$GITHUB_OUTPUT"
+  tour:
+    needs: parts
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        part: ${{ fromJSON(needs.parts.outputs.list) }}
+    name: ${{ matrix.part.name }}
+    runs-on: xcode-27
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/prepare
+        with:
+          test-only: 'true'
+      - name: Boot and verify the simulator before building
+        timeout-minutes: 36
+        run: bash scripts/tour.sh boot
+      - uses: ./.github/actions/prepare
+      - name: What this part runs
+        env:
+          TOUR_SCOPE: ${{ matrix.part.run }}
+        run: printf '%s\n' "$TOUR_SCOPE" > scripts/tour-scope.txt
+      - name: Build
+        id: build
+        timeout-minutes: 20
+        run: bash scripts/tour.sh build
+      - name: Unit tests
+        timeout-minutes: 36
+        run: bash scripts/tour.sh units
+      - name: Walk through the app
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 36
+        run: bash scripts/tour.sh walk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        timeout-minutes: 5
+        with:
+          name: ${{ matrix.part.name }}
+          retention-days: 3
+          if-no-files-found: error
+          path: |
+            build/log
+            build/look
+            build/units
+            build/tour
