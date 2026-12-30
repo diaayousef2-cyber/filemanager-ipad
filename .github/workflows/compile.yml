@@ -1,0 +1,32 @@
+name: Compile check
+on:
+  push:
+    branches: ['wip/**']
+permissions:
+  contents: read
+concurrency:
+  group: compile-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  # App, core and test sources type-checked together; no simulator is started.
+  compile:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/prepare
+      - name: Compile app and tests
+        run: |
+          set -o pipefail
+          mkdir -p build
+          xcodebuild build-for-testing -project FileManager.xcodeproj -scheme FileManager -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' ARCHS=arm64 -derivedDataPath build/TestDerivedData \
+            -clonedSourcePackagesDirPath build/DerivedData/SourcePackages \
+            CODE_SIGNING_ALLOWED=NO -IDEBuildingContinueBuildingAfterErrors=YES 2>&1 | tee build/compile.log | grep -E 'error:|warning: .*(App|Packages/FileManagerCore)/|BUILD' | sort -u | head -400
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compile-log
+          path: build/compile.log
+          retention-days: 3
+          if-no-files-found: ignore
