@@ -1,0 +1,44 @@
+[
+  {
+    "attachments" : [
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "F279D076-E7BA-4C58-B1EF-423A08037036.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Download settings_0_D18FDFAB-012F-437E-B5AD-53C31287F964.png",
+        "timestamp" : 1798710195.418
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "40648BD6-66C2-4B54-A03E-AEB1E94AA535.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Browser download complete_0_A2AAEF2F-3B96-4A9F-A717-A40B9B8D925B.png",
+        "timestamp" : 1798710183.005
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "D2787715-36BA-4960-8899-E838A7522D3B.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Quality sheet_0_CE85BC59-1587-46D8-8D4B-031D132C8CCE.png",
+        "timestamp" : 1798710163.606
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "F952CF58-F66C-460D-92E5-D0D7C8DEB9EA.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Detected embedded media_0_F8BCA723-74D3-42C1-ABCD-CF48A4BF8818.png",
+        "timestamp" : 1798710155.014
+      }
+    ],
+    "testIdentifier" : "BrowserDownloadUITests/testDownloadDiscoveredStreamFromBrowserPanel()",
+    "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/BrowserDownloadUITests/testDownloadDiscoveredStreamFromBrowserPanel"
+  }
+]

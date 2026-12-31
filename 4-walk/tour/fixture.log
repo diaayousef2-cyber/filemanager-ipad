@@ -1,0 +1,5 @@
+127.0.0.1 - - [31/Dec/2026 09:47:41] "HEAD /browser-controls/first HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:48:51] "GET /browser-platform/article HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:48:52] "GET /browser-platform/pixel.png HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:48:55] code 404, message File not found
+127.0.0.1 - - [31/Dec/2026 09:48:55] "GET /favicon.ico HTTP/1.1" 404 -

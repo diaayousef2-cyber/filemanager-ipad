@@ -1,0 +1,193 @@
+Command line invocation:
+    /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/xcodebuild test-without-building -xctestrun build/TestDerivedData/Build/Products/FileManager_iphonesimulator27.1-arm64.xctestrun -destination "platform=iOS Simulator,id=AFB5081C-5C5C-4641-9D87-655A12D168E5" -resultBundlePath build/Tour.xcresult -parallel-testing-enabled NO -collect-test-diagnostics never -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 600 "-only-testing:FileManagerUITests/BrowserChromeUITests/testTabGroupsInTheOverviewAndCardSizes"
+
+Writing result bundle at path:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+2026-12-31 09:50:47.548 xcodebuild[45180:1895324] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:51:01.874425+0000 FileManagerUITests-Runner[45738:1896573] [Default] Running tests...
+2026-12-31 09:51:01.984341+0000 FileManagerUITests-Runner[45738:1896573] [UIKit App Config] Update the Info.plist: Launch screens will soon be required.
+    t =      nans Interface orientation changed to Landscape Right
+Test Suite 'Selected tests' started at 2026-12-31 09:51:10.670.
+Test Suite 'FileManagerUITests.xctest' started at 2026-12-31 09:51:10.671.
+Test Suite 'BrowserChromeUITests' started at 2026-12-31 09:51:10.672.
+Test Case '-[FileManagerUITests.BrowserChromeUITests testTabGroupsInTheOverviewAndCardSizes]' started.
+    t =     0.02s Start Test at 2026-12-31 09:51:10.688
+    t =     0.10s Set Up
+    t =     0.15s Open local.personal.filemanager
+    t =     0.15s     Launch local.personal.filemanager
+2026-12-31 09:51:11.139 xcodebuild[45180:1895324] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+2026-12-31 09:51:11.139 xcodebuild[45180:1895324] [MT] IDELaunchParametersSnapshot: no debugger version
+2026-12-31 09:51:11.324 xcodebuild[45180:1895324] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+objc[45738]: Class UIAccessibilityLoaderWebShared is implemented in both /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebKit.axbundle/WebKit (0x105b9c398) and /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebCore.axbundle/WebCore (0x10607c310). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+    t =    18.66s         Setting up automation session
+    t =    24.06s         Wait for local.personal.filemanager to idle
+    t =    33.67s Waiting 25.0s for "browser.newTab" Button to exist
+    t =    34.68s     Checking `Expect predicate `existsNoRetry == 1` for object "browser.newTab" Button`
+    t =    34.68s         Checking existence of `"browser.newTab" Button`
+    t =    35.30s Press "browser.newTab" Button for 0.8 seconds
+    t =    35.30s     Wait for local.personal.filemanager to idle
+    t =    35.43s     Find the "browser.newTab" Button
+    t =    35.95s     Check for interrupting elements affecting "browser.newTab" Button
+    t =    36.18s         Wait for com.apple.springboard to idle
+    t =    36.25s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    36.26s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    36.27s     Synthesize event
+    t =    36.39s         Scroll element to visible
+    t =    36.39s         Find the "browser.newTab" Button
+    t =    36.97s         Computed hit point {-1, -1} after scrolling to visible
+    t =    38.07s     Wait for local.personal.filemanager to idle
+    t =    38.48s Waiting 6.0s for "overview.newGroup" Button to exist
+    t =    39.55s     Checking `Expect predicate `existsNoRetry == 1` for object "overview.newGroup" Button`
+    t =    39.55s         Checking existence of `"overview.newGroup" Button`
+    t =    42.51s Find the Target Application 'local.personal.filemanager'
+    t =    43.24s Added attachment named 'Overview without groups'
+    t =    43.24s Tap "overview.newGroup" Button
+    t =    43.24s     Wait for local.personal.filemanager to idle
+    t =    43.25s     Find the "overview.newGroup" Button
+    t =    43.46s     Check for interrupting elements affecting "overview.newGroup" Button
+    t =    44.05s         Wait for com.apple.springboard to idle
+    t =    44.10s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    44.11s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    44.12s     Synthesize event
+    t =    44.16s         Scroll element to visible
+    t =    44.16s         Find the "overview.newGroup" Button
+    t =    44.48s         Computed hit point {-1, -1} after scrolling to visible
+    t =    44.82s     Wait for local.personal.filemanager to idle
+    t =    48.04s Waiting 6.0s for "group.name" TextField to exist
+    t =    49.05s     Checking `Expect predicate `existsNoRetry == 1` for object "group.name" TextField`
+    t =    49.06s         Checking existence of `"group.name" TextField`
+    t =    49.99s Tap "group.name" TextField
+    t =    49.99s     Wait for local.personal.filemanager to idle
+    t =    50.00s     Find the "group.name" TextField
+    t =    50.69s     Check for interrupting elements affecting "group.name" TextField
+    t =    52.13s         Wait for com.apple.springboard to idle
+    t =    52.24s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    52.25s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    52.26s     Synthesize event
+    t =    53.01s     Wait for local.personal.filemanager to idle
+    t =    53.02s Type 'Reading' into "group.name" TextField
+    t =    53.02s     Wait for local.personal.filemanager to idle
+    t =    53.22s     Find the "group.name" TextField
+    t =    55.20s     Check for interrupting elements affecting "group.name" TextField
+    t =    55.71s         Wait for com.apple.springboard to idle
+    t =    55.77s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    55.77s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    55.78s     Synthesize event
+    t =    56.21s     Wait for local.personal.filemanager to idle
+    t =    56.57s Find the Target Application 'local.personal.filemanager'
+    t =    57.85s Added attachment named 'New tab group'
+    t =    57.85s Tap "group.save" Button
+    t =    57.85s     Wait for local.personal.filemanager to idle
+    t =    57.86s     Find the "group.save" Button
+    t =    58.50s     Check for interrupting elements affecting "group.save" Button
+    t =    59.00s         Wait for com.apple.springboard to idle
+    t =    59.06s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    59.07s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    59.08s     Synthesize event
+    t =    59.52s     Wait for local.personal.filemanager to idle
+    t =    61.77s Waiting 8.0s for "overview.group" Button to exist
+    t =    62.85s     Checking `Expect predicate `existsNoRetry == 1` for object "overview.group" Button`
+    t =    62.85s         Checking existence of `"overview.group" Button`
+    t =    64.19s Waiting 6.0s for "overview.card" Button to exist
+    t =    65.25s     Checking `Expect predicate `existsNoRetry == 1` for object "overview.card" Button`
+    t =    65.25s         Checking existence of `"overview.card" Button`
+    t =    65.71s Tap "overview.group" Button
+    t =    65.71s     Wait for local.personal.filemanager to idle
+    t =    65.75s     Find the "overview.group" Button
+    t =    66.47s     Check for interrupting elements affecting "overview.group" Button
+    t =    67.23s         Wait for com.apple.springboard to idle
+    t =    67.31s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    67.31s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    67.34s     Synthesize event
+    t =    67.41s         Scroll element to visible
+    t =    67.42s         Find the "overview.group" Button
+    t =    68.19s         Computed hit point {-1, -1} after scrolling to visible
+    t =    68.59s     Wait for local.personal.filemanager to idle
+    t =    68.60s Waiting 6.0s for "overview.card" Button to not exist
+    t =    69.63s     Checking `Expect predicate `existsNoRetry == 0` for object "overview.card" Button`
+    t =    69.64s         Checking existence of `"overview.card" Button`
+    t =    70.11s Tap "overview.group" Button
+    t =    70.11s     Wait for local.personal.filemanager to idle
+    t =    70.12s     Find the "overview.group" Button
+    t =    70.60s     Check for interrupting elements affecting "overview.group" Button
+    t =    71.15s         Wait for com.apple.springboard to idle
+    t =    71.21s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    71.21s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    71.26s     Synthesize event
+    t =    71.36s         Scroll element to visible
+    t =    71.36s         Find the "overview.group" Button
+    t =    71.90s         Computed hit point {-1, -1} after scrolling to visible
+    t =    72.25s     Wait for local.personal.filemanager to idle
+    t =    72.26s Waiting 6.0s for "overview.card" Button to exist
+    t =    73.30s     Checking `Expect predicate `existsNoRetry == 1` for object "overview.card" Button`
+    t =    73.30s         Checking existence of `"overview.card" Button`
+    t =    74.33s Waiting 6.0s for "overview.newTab" Button to exist
+    t =    75.35s     Checking `Expect predicate `existsNoRetry == 1` for object "overview.newTab" Button`
+    t =    75.35s         Checking existence of `"overview.newTab" Button`
+    t =    81.29s Find the "overview.newTab" Button
+    t =    87.84s Find the "overview.card" Button
+    t =    88.55s     Find the "overview.card" Button (retry 1)
+    t =    88.55s     Find the "overview.card" Button (retry 2)
+    t =    88.56s     Collecting debug information to assist test failure triage
+    t =    88.56s         Requesting snapshot of accessibility hierarchy for app with pid 47248
+    t =    88.56s     Requesting snapshot of accessibility hierarchy for app with pid 47248
+    t =    88.57s Find the Target Application 'local.personal.filemanager'
+    t =   105.86s Added attachment named 'Overview with a group'
+    t =   105.86s Find the "overview.newTab" Button
+    t =   106.78s Find the "overview.card" Button
+    t =   108.35s Find the "overview.newTab" Button
+    t =   110.12s Find the "overview.card" Button
+    t =   111.65s Tap "overview.card" Button
+    t =   111.65s     Wait for local.personal.filemanager to idle
+    t =   111.66s     Find the "overview.card" Button
+    t =   113.71s     Check for interrupting elements affecting "overview.card" Button
+    t =   114.23s         Wait for com.apple.springboard to idle
+    t =   114.28s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =   114.29s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =   114.30s     Synthesize event
+    t =   114.35s         Scroll element to visible
+    t =   114.35s         Find the "overview.card" Button
+    t =   116.00s         Computed hit point {-1, -1} after scrolling to visible
+    t =   116.33s     Wait for local.personal.filemanager to idle
+    t =   116.35s Waiting 6.0s for "browser.overview" Any to not exist
+    t =   117.37s     Checking `Expect predicate `existsNoRetry == 0` for object "browser.overview" Any`
+    t =   117.37s         Checking existence of `"browser.overview" Any`
+    t =   117.81s Tap "browser.newTab" Button
+    t =   117.81s     Wait for local.personal.filemanager to idle
+    t =   117.81s     Find the "browser.newTab" Button
+    t =   118.03s     Check for interrupting elements affecting "browser.newTab" Button
+    t =   118.21s         Wait for com.apple.springboard to idle
+    t =   118.26s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =   118.26s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =   118.27s     Synthesize event
+    t =   118.34s         Scroll element to visible
+    t =   118.34s         Find the "browser.newTab" Button
+    t =   118.57s         Computed hit point {-1, -1} after scrolling to visible
+    t =   118.97s     Wait for local.personal.filemanager to idle
+    t =   121.09s Checking `Expect predicate `value == "3 open"` for object "browser.newTab" Button`
+    t =   121.09s     Find the "browser.newTab" Button
+    t =   121.84s Tear Down
+Test Case '-[FileManagerUITests.BrowserChromeUITests testTabGroupsInTheOverviewAndCardSizes]' passed (122.683 seconds).
+Test Suite 'BrowserChromeUITests' passed at 2026-12-31 09:53:13.372.
+	 Executed 1 test, with 0 failures (0 unexpected) in 122.683 (122.701) seconds
+Test Suite 'FileManagerUITests.xctest' passed at 2026-12-31 09:53:13.373.
+	 Executed 1 test, with 0 failures (0 unexpected) in 122.683 (122.702) seconds
+Test Suite 'Selected tests' passed at 2026-12-31 09:53:13.374.
+	 Executed 1 test, with 0 failures (0 unexpected) in 122.683 (122.704) seconds
+2026-12-31 09:53:14.212 xcodebuild[45180:1895324] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:53:14.218 xcodebuild[45180:1895324] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:53:14.273 xcodebuild[45180:1895324] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:53:14.861 xcodebuild[45180:1895324] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:53:14.861 xcodebuild[45180:1895324] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:53:14.862 xcodebuild[45180:1895324] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:53:15.454 xcodebuild[45180:1895324] [MT] IDETestOperationsObserverDebug: 148.102 elapsed -- Testing started completed.
+2026-12-31 09:53:15.454 xcodebuild[45180:1895324] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2026-12-31 09:53:15.454 xcodebuild[45180:1895324] [MT] IDETestOperationsObserverDebug: 148.102 sec, +148.102 sec -- end
+
+Test session results, code coverage, and logs:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+** TEST EXECUTE SUCCEEDED **
+
+Testing started

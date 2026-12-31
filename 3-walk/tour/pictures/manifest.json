@@ -1,0 +1,44 @@
+[
+  {
+    "attachments" : [
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "3725348A-8853-4E5C-9744-07C65CF7DC13.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Incognito start page_0_340A63A8-84F2-4E8D-BC03-11048DAF2568.png",
+        "timestamp" : 1798710412.428
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "9982EE33-B533-4D25-B64C-195C9C8372CF.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Browser defaults_0_F42ABCB9-22EB-4891-B64D-2D4607C66B96.png",
+        "timestamp" : 1798710395.215
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "735A375B-CF9B-47B3-B94D-8944408BC949.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Browser settings_0_BF8404B3-4F93-49B4-B563-93F9EC10F7B0.png",
+        "timestamp" : 1798710391.245
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "5D04BC18-CC5A-4BB7-A9CB-C2488CD1EB9B.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Touch browser with detected media_0_57D130D5-8CA3-4A00-B9E9-3401926AF680.png",
+        "timestamp" : 1798710334.685
+      }
+    ],
+    "testIdentifier" : "BrowserDownloadUITests/testTouchToolbarTabCommandsSettingsAndIncognito()",
+    "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/BrowserDownloadUITests/testTouchToolbarTabCommandsSettingsAndIncognito"
+  }
+]

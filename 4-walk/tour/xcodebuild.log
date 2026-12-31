@@ -1,0 +1,102 @@
+Command line invocation:
+    /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/xcodebuild test-without-building -xctestrun build/TestDerivedData/Build/Products/FileManager_iphonesimulator27.1-arm64.xctestrun -destination "platform=iOS Simulator,id=AFB5081C-5C5C-4641-9D87-655A12D168E5" -resultBundlePath build/Tour.xcresult -parallel-testing-enabled NO -collect-test-diagnostics never -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 600 "-only-testing:FileManagerUITests/BrowserChromeUITests/testOverviewAddressSwipeCollapsingBarsAndReader"
+
+Writing result bundle at path:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+2026-12-31 09:47:47.372 xcodebuild[34233:1872521] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:48:01.044955+0000 FileManagerUITests-Runner[34986:1874161] [Default] Running tests...
+2026-12-31 09:48:01.188442+0000 FileManagerUITests-Runner[34986:1874161] [UIKit App Config] Update the Info.plist: Launch screens will soon be required.
+    t =      nans Interface orientation changed to Landscape Right
+Test Suite 'Selected tests' started at 2026-12-31 09:48:09.902.
+Test Suite 'FileManagerUITests.xctest' started at 2026-12-31 09:48:09.904.
+Test Suite 'BrowserChromeUITests' started at 2026-12-31 09:48:09.904.
+Test Case '-[FileManagerUITests.BrowserChromeUITests testOverviewAddressSwipeCollapsingBarsAndReader]' started.
+    t =     0.04s Start Test at 2026-12-31 09:48:09.946
+    t =     0.11s Set Up
+    t =     0.12s Open local.personal.filemanager
+    t =     0.13s     Launch local.personal.filemanager
+2026-12-31 09:48:10.617 xcodebuild[34233:1872521] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+2026-12-31 09:48:10.617 xcodebuild[34233:1872521] [MT] IDELaunchParametersSnapshot: no debugger version
+2026-12-31 09:48:10.768 xcodebuild[34233:1872521] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+objc[34986]: Class UIAccessibilityLoaderWebShared is implemented in both /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebKit.axbundle/WebKit (0x105bd8398) and /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebCore.axbundle/WebCore (0x1060cc310). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+    t =    17.74s         Setting up automation session
+    t =    23.76s         Wait for local.personal.filemanager to idle
+    t =    29.31s Waiting 30.0s for "browser.reader" Button to exist
+    t =    30.32s     Checking `Expect predicate `existsNoRetry == 1` for object "browser.reader" Button`
+    t =    30.32s         Checking existence of `"browser.reader" Button`
+    t =    46.87s         Capturing element debug description
+    t =    47.32s     Checking `Expect predicate `existsNoRetry == 1` for object "browser.reader" Button`
+    t =    47.32s         Checking existence of `"browser.reader" Button`
+    t =    51.32s Checking existence of `"browser.newTab" Any`
+    t =    58.46s Find the "browser.newTab" Any
+    t =    62.93s Checking existence of `"browser.siteControls" Any`
+    t =    66.14s Find the "browser.siteControls" Any
+    t =    67.64s Checking existence of `"browser.actions" Any`
+    t =    68.85s Find the "browser.actions" Any
+    t =    69.92s Checking existence of `"browser.addressLabel" Any`
+    t =    71.18s Find the "browser.addressLabel" Any
+    t =    72.05s Find the Target Application 'local.personal.filemanager'
+    t =    72.73s Added attachment named 'Article with Reader offered'
+    t =    72.73s Waiting 10.0s for WebView (First Match) to exist
+    t =    73.75s     Checking `Expect predicate `existsNoRetry == 1` for object WebView (First Match)`
+    t =    73.75s         Checking existence of `WebView (First Match)`
+    t =    74.10s Find the WebView (First Match)
+    t =    74.55s Swipe up WebView at {{0.0, 32.0}, {1210.0, 782.0}}
+    t =    74.55s     Wait for local.personal.filemanager to idle
+    t =    74.55s     Find the WebView at {{0.0, 32.0}, {1210.0, 782.0}}
+    t =    75.08s     Check for interrupting elements affecting WebView
+    t =    75.35s         Wait for com.apple.springboard to idle
+    t =    75.44s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    75.44s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    75.46s     Synthesize event
+    t =    76.15s     Wait for local.personal.filemanager to idle
+    t =    79.15s Find the "browser.reader" Button
+    t =    79.39s Find the "browser.newTab" Button
+    t =    79.58s Find the WebView at {{0.0, 32.0}, {1210.0, 782.0}}
+    t =    79.86s Find the Window (First Match)
+    t =    79.89s Find the WebView at {{0.0, 32.0}, {1210.0, 782.0}}
+    t =    80.29s Find the WebView at {{0.0, 32.0}, {1210.0, 782.0}}
+    t =    80.62s Find the Target Application 'local.personal.filemanager'
+    t =    80.93s Added attachment named 'Collapsed bars'
+    t =    80.96s Swipe down WebView at {{0.0, 32.0}, {1210.0, 782.0}}
+    t =    80.96s     Wait for local.personal.filemanager to idle
+    t =    80.96s     Find the WebView at {{0.0, 32.0}, {1210.0, 782.0}}
+    t =    81.33s     Check for interrupting elements affecting WebView
+    t =    81.51s         Wait for com.apple.springboard to idle
+    t =    81.56s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    81.57s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    81.59s     Synthesize event
+    t =    82.29s     Wait for local.personal.filemanager to idle
+    t =    85.06s Find the "browser.reader" Button
+    t =    87.10s Find the "browser.reader" Button
+    t =    89.10s Find the "browser.reader" Button
+    t =    90.04s Find the "browser.reader" Button
+/Users/runner/work/filemanager-ipad/filemanager-ipad/Tests/UI/BrowserChromeUITests.swift:36: error: -[FileManagerUITests.BrowserChromeUITests testOverviewAddressSwipeCollapsingBarsAndReader] : XCTAssertEqual failed: ("XCTWaiterResult(rawValue: 2)") is not equal to ("XCTWaiterResult(rawValue: 1)")
+    t =    90.43s Tear Down
+Test Case '-[FileManagerUITests.BrowserChromeUITests testOverviewAddressSwipeCollapsingBarsAndReader]' failed (90.756 seconds).
+Test Suite 'BrowserChromeUITests' failed at 2026-12-31 09:49:40.701.
+	 Executed 1 test, with 1 failure (0 unexpected) in 90.756 (90.797) seconds
+Test Suite 'FileManagerUITests.xctest' failed at 2026-12-31 09:49:40.702.
+	 Executed 1 test, with 1 failure (0 unexpected) in 90.756 (90.798) seconds
+Test Suite 'Selected tests' failed at 2026-12-31 09:49:40.702.
+	 Executed 1 test, with 1 failure (0 unexpected) in 90.756 (90.800) seconds
+2026-12-31 09:49:40.981 xcodebuild[34233:1872521] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:49:40.982 xcodebuild[34233:1872521] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:49:40.983 xcodebuild[34233:1872521] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:49:41.618 xcodebuild[34233:1872521] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:49:41.619 xcodebuild[34233:1872521] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:49:41.619 xcodebuild[34233:1872521] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:49:41.998 xcodebuild[34233:1872521] [MT] IDETestOperationsObserverDebug: 114.799 elapsed -- Testing started completed.
+2026-12-31 09:49:41.998 xcodebuild[34233:1872521] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2026-12-31 09:49:41.998 xcodebuild[34233:1872521] [MT] IDETestOperationsObserverDebug: 114.799 sec, +114.799 sec -- end
+
+Test session results, code coverage, and logs:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+Failing tests:
+	BrowserChromeUITests.testOverviewAddressSwipeCollapsingBarsAndReader()
+
+** TEST EXECUTE FAILED **
+
+Testing started

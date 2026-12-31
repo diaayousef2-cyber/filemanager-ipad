@@ -1,0 +1,5 @@
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  ↪︎Find: Descendants matching type Button
+    ↪︎Find: Elements matching predicate '"detection.video" IN identifiers'
+      ↪︎Find: First Match

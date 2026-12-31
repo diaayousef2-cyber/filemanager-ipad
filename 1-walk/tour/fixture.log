@@ -1,0 +1,126 @@
+127.0.0.1 - - [31/Dec/2026 09:38:12] "HEAD /browser-controls/first HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:17] "GET /detect/stream.html HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:19] "GET /Streams/a10/master/master.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:20] "GET /Streams/a10/master/v1/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:20] "GET /Streams/a10/master/audio/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:20] "GET /Streams/a10/master/v1/s000.ts HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:20] "GET /Streams/a10/master/audio/s000.ts HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:21] "GET /Streams/a10/master/v1/s001.ts HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:22] "GET /Streams/a10/master/audio/s001.ts HTTP/1.1" 200 -
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 61942)
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 61944)
+127.0.0.1 - - [31/Dec/2026 09:39:22] "GET /Streams/a10/master/v1/s000.ts HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:22] "GET /Streams/a10/master/audio/s000.ts HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:22] "GET /Streams/a10/master/v1/s001.ts HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:22] "GET /Streams/a10/master/audio/s001.ts HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:23] "GET /Streams/a10/master/audio/s002.ts HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:23] code 404, message File not found
+127.0.0.1 - - [31/Dec/2026 09:39:23] "GET /favicon.ico HTTP/1.1" 404 -
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 694, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 359, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 754, in __init__
+    super().__init__(*args, **kwargs)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 763, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 474, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 462, in handle_one_request
+    method()
+    ~~~~~~^^
+  File "/Users/runner/work/filemanager-ipad/filemanager-ipad/Tests/Fixtures/server.py", line 24, in do_GET
+    if not self.fixture(head=False): super().do_GET()
+                                     ~~~~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 761, in do_GET
+    self.copyfile(f, self.wfile)
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 976, in copyfile
+    shutil.copyfileobj(source, outputfile)
+    ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/shutil.py", line 257, in copyfileobj
+    fdst_write(buf)
+    ~~~~~~~~~~^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 842, in write
+    self._sock.sendall(b)
+    ~~~~~~~~~~~~~~~~~~^^^
+BrokenPipeError: [Errno 32] Broken pipe
+----------------------------------------
+Traceback (most recent call last):
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 694, in process_request_thread
+    self.finish_request(request, client_address)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 359, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 754, in __init__
+    super().__init__(*args, **kwargs)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 763, in __init__
+    self.handle()
+    ~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 474, in handle
+    self.handle_one_request()
+    ~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 462, in handle_one_request
+    method()
+    ~~~~~~^^
+  File "/Users/runner/work/filemanager-ipad/filemanager-ipad/Tests/Fixtures/server.py", line 24, in do_GET
+    if not self.fixture(head=False): super().do_GET()
+                                     ~~~~~~~~~~~~~~^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 761, in do_GET
+    self.copyfile(f, self.wfile)
+    ~~~~~~~~~~~~~^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/http/server.py", line 976, in copyfile
+    shutil.copyfileobj(source, outputfile)
+    ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/shutil.py", line 257, in copyfileobj
+    fdst_write(buf)
+    ~~~~~~~~~~^^^^^
+  File "/opt/homebrew/Cellar/python@3.15/3.15.3/Frameworks/Python.framework/Versions/3.15/lib/python3.15/socketserver.py", line 842, in write
+    self._sock.sendall(b)
+    ~~~~~~~~~~~~~~~~~~^^^
+BrokenPipeError: [Errno 32] Broken pipe
+----------------------------------------
+127.0.0.1 - - [31/Dec/2026 09:39:26] "GET /Streams/a10/master/v1/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:26] "GET /Streams/a10/master/audio/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:32] "GET /Streams/a10/master/v1/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:32] "GET /Streams/a10/master/audio/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:38] "GET /Streams/a10/master/v1/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:38] "GET /Streams/a10/master/audio/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:44] "GET /Streams/a10/master/v1/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:44] "GET /Streams/a10/master/audio/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:49] "GET /Streams/a10/master/v1/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:50] "GET /Streams/a10/master/audio/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:55] "GET /detect/stream.html HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:55] "GET /Streams/a10/master/v1/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:56] "GET /Streams/a10/master/audio/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:39:59] "GET /Streams/a10/master/master.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:40:02] "GET /Streams/a10/master/v1/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:40:02] "GET /Streams/a10/master/audio/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:40:08] "GET /Streams/a10/master/v1/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:40:08] "GET /Streams/a10/master/audio/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:40:14] "GET /Streams/a10/master/v1/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:40:14] "GET /Streams/a10/master/v1/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:40:14] "GET /Streams/a10/master/audio/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:40:14] "GET /Streams/a10/master/audio/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:40:14] "GET /Streams/a10/master/v1/s001.ts HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:40:14] "GET /Streams/a10/master/audio/s002.ts HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:40:14] "GET /Streams/a10/master/audio/s001.ts HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:40:14] "GET /Streams/a10/master/audio/s000.ts HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:40:14] "GET /Streams/a10/master/v1/s000.ts HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:40:20] "GET /Streams/a10/master/v1/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:40:20] "GET /Streams/a10/master/audio/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:40:26] "GET /Streams/a10/master/v1/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:40:26] "GET /Streams/a10/master/audio/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:40:32] "GET /Streams/a10/master/v1/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:40:32] "GET /Streams/a10/master/audio/index.m3u8 HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:40:38] "GET /Streams/a10/master/v1/index.m3u8 HTTP/1.1" 200 -

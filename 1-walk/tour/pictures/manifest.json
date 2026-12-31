@@ -1,0 +1,188 @@
+[
+  {
+    "attachments" : [
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "713948B8-A080-449B-9596-A82E5FA7D6C7.txt",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "App UI hierarchy for local.personal_0_A2937B2B-0365-4E68-A778-72F615BE5012.filemanager",
+        "timestamp" : 1798710037.115
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "ECFFB1D9-AE84-459E-BFC7-2555AD2FC32E",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "UI Snapshot 2026-12-31 at 09.40.37 AM",
+        "timestamp" : 1798710037.115
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "ABDF32C9-309D-469F-857F-4A58D169BC29.txt",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Debug description for `\"download.row\" Any`_0_9B766F25-1052-46E0-8B3A-7BC28E4FEA07.txt",
+        "timestamp" : 1798710034.994
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "3EC4D6F1-85E6-4772-B4AF-C446E1C61320.txt",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Debug description for `\"download.row\" Any`_0_CCD97052-636A-444D-84FD-FE5657C2E23C.txt",
+        "timestamp" : 1798710032.374
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "1EC9171D-E8E9-4AF9-AABA-BAE171033677.txt",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Debug description for `\"download.row\" Any`_0_3F1EC28C-6DF0-467E-A964-E126B82108F7.txt",
+        "timestamp" : 1798710028.989
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "3ABE48B2-FF71-4C65-BC25-9923BC91A75D.txt",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Debug description for `\"download.row\" Any`_0_793F5F6E-FD5D-4BA5-B49E-AF04F4D0BE7F.txt",
+        "timestamp" : 1798710025.518
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "4BABE3DD-34E8-42C3-AD48-621158F10F49",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "UI Snapshot 2026-12-31 at 09.40.13 AM",
+        "timestamp" : 1798710013.568
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "299066FB-69AE-4E14-8864-773AF5F864C8",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Synthesized Event 2026-12-31 at 09.40.13 AM",
+        "timestamp" : 1798710013.941
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "3FE70D93-85AE-4C48-8A64-6EA7811D4B1B.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Qualities of a found video_0_F7F6D82C-F01C-409C-BAFB-8A0796B0F60C.png",
+        "timestamp" : 1798710012.836
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "B6D83262-37D3-4D1A-A04E-B37BF7219328",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "UI Snapshot 2026-12-31 at 09.40.09 AM",
+        "timestamp" : 1798710009.622
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "BFFD931A-4003-438C-BE04-518652EB87AD",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Synthesized Event 2026-12-31 at 09.40.09 AM",
+        "timestamp" : 1798710009.949
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "D50942DC-1BB6-485A-BFC4-826A7986D859.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Advanced Detection results_0_F6E63B76-848D-4332-8C81-ECA98125936C.png",
+        "timestamp" : 1798710008.654
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "8279D2DD-B114-4AEC-AC0E-FBAF359EA551.txt",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Debug description for `\"detection.video\" Button`_0_4F24FF92-CAC1-4A82-807C-01340427F252.txt",
+        "timestamp" : 1798710005.561
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "E6C88156-648B-4FBB-8BF8-370841113CCA.txt",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Debug description for `\"detection.video\" Button`_0_54A2C7C8-194C-42F1-8F7C-D30A44B17ECB.txt",
+        "timestamp" : 1798709999.64
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "C59ACB81-CC60-4AE2-B98D-361DCAAB2E5B.txt",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Debug description for `\"detection.video\" Button`_0_2A6CE1A6-055E-4309-A94E-2270066FF7C9.txt",
+        "timestamp" : 1798709990.683
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "F3BCAEC3-450E-4A7B-AEA9-A80BF0F68CE2",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "UI Snapshot 2026-12-31 at 09.39.42 AM",
+        "timestamp" : 1798709982.519
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "79B41DF0-4F80-4780-938C-FA622835AA67",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Synthesized Event 2026-12-31 at 09.39.42 AM",
+        "timestamp" : 1798709982.893
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "743D51D9-B09F-40C0-87A5-7D3B1B5DF1D1.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Media panel with Advanced Detection_0_C0977612-22F1-4368-9520-23E4C180F24E.png",
+        "timestamp" : 1798709981.309
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "160D02EC-EC1A-4792-871A-5D66585FDD59",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Synthesized Event 2026-12-31 at 09.39.27 AM",
+        "timestamp" : 1798709967.848
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "E2FBEEDA-7CCF-40DB-859F-734BA646EA9A.mp4",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Screen Recording 2026-12-31 at 09.38.38 AM.mp4",
+        "timestamp" : 1798709918.168
+      }
+    ],
+    "testIdentifier" : "BrowserDownloadUITests/testAdvancedDetectionFindsAndSavesAVideo()",
+    "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/BrowserDownloadUITests/testAdvancedDetectionFindsAndSavesAVideo"
+  }
+]

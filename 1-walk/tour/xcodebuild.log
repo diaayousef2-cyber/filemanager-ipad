@@ -1,0 +1,144 @@
+Command line invocation:
+    /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/xcodebuild test-without-building -xctestrun build/TestDerivedData/Build/Products/FileManager_iphonesimulator27.1-arm64.xctestrun -destination "platform=iOS Simulator,id=AFB5081C-5C5C-4641-9D87-655A12D168E5" -resultBundlePath build/Tour.xcresult -parallel-testing-enabled NO -collect-test-diagnostics never -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 600 "-only-testing:FileManagerUITests/BrowserDownloadUITests/testAdvancedDetectionFindsAndSavesAVideo"
+
+Writing result bundle at path:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+2026-12-31 09:38:16.351 xcodebuild[1449:1803376] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:38:29.680719+0000 FileManagerUITests-Runner[1661:1803910] [Default] Running tests...
+2026-12-31 09:38:29.809673+0000 FileManagerUITests-Runner[1661:1803910] [UIKit App Config] Update the Info.plist: Launch screens will soon be required.
+    t =      nans Interface orientation changed to Landscape Right
+Test Suite 'Selected tests' started at 2026-12-31 09:38:38.075.
+Test Suite 'FileManagerUITests.xctest' started at 2026-12-31 09:38:38.076.
+Test Suite 'BrowserDownloadUITests' started at 2026-12-31 09:38:38.076.
+Test Case '-[FileManagerUITests.BrowserDownloadUITests testAdvancedDetectionFindsAndSavesAVideo]' started.
+    t =     0.02s Start Test at 2026-12-31 09:38:38.098
+    t =     0.10s Set Up
+    t =     0.12s Open local.personal.filemanager
+    t =     0.12s     Launch local.personal.filemanager
+2026-12-31 09:38:38.764 xcodebuild[1449:1803376] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+2026-12-31 09:38:38.764 xcodebuild[1449:1803376] [MT] IDELaunchParametersSnapshot: no debugger version
+2026-12-31 09:38:38.914 xcodebuild[1449:1803376] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+objc[1661]: Class UIAccessibilityLoaderWebShared is implemented in both /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebKit.axbundle/WebKit (0x1026b8398) and /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebCore.axbundle/WebCore (0x1027cc310). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+    t =    17.57s         Setting up automation session
+    t =    23.38s         Wait for local.personal.filemanager to idle
+    t =    28.98s Waiting 30.0s for "browser.detectedMedia" Button to exist
+    t =    29.98s     Checking `Expect predicate `existsNoRetry == 1` for object "browser.detectedMedia" Button`
+    t =    29.98s         Checking existence of `"browser.detectedMedia" Button`
+    t =    38.59s Tap "browser.detectedMedia" Button
+    t =    38.60s     Wait for local.personal.filemanager to idle
+    t =    38.71s     Find the "browser.detectedMedia" Button
+    t =    45.49s     Check for interrupting elements affecting "browser.detectedMedia" Button
+    t =    47.83s         Wait for com.apple.springboard to idle
+    t =    47.99s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    47.99s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    48.01s     Synthesize event
+    t =    48.19s         Scroll element to visible
+    t =    48.19s         Find the "browser.detectedMedia" Button
+    t =    49.41s         Computed hit point {-1, -1} after scrolling to visible
+    t =    49.77s     Wait for local.personal.filemanager to idle
+    t =    50.87s Waiting 5.0s for "browser.media.advanced" Button to exist
+    t =    51.93s     Checking `Expect predicate `existsNoRetry == 1` for object "browser.media.advanced" Button`
+    t =    51.94s         Checking existence of `"browser.media.advanced" Button`
+    t =    54.01s Waiting 5.0s for "browser.media.advanced" Button to exist
+    t =    55.08s     Checking `Expect predicate `existsNoRetry == 1` for object "browser.media.advanced" Button`
+    t =    55.08s         Checking existence of `"browser.media.advanced" Button`
+    t =    55.55s Waiting 5.0s for "browser.media.advanced" Button to exist
+    t =    56.60s     Checking `Expect predicate `existsNoRetry == 1` for object "browser.media.advanced" Button`
+    t =    56.60s         Checking existence of `"browser.media.advanced" Button`
+    t =    59.28s Waiting 5.0s for "browser.media.advanced" Button to exist
+    t =    60.33s     Checking `Expect predicate `existsNoRetry == 1` for object "browser.media.advanced" Button`
+    t =    60.33s         Checking existence of `"browser.media.advanced" Button`
+    t =    61.78s Checking existence of `"browser.media.advanced" Button`
+    t =    62.35s Find the Target Application 'local.personal.filemanager'
+    t =    63.23s Added attachment named 'Media panel with Advanced Detection'
+    t =    63.23s Tap "browser.media.advanced" Button
+    t =    63.23s     Wait for local.personal.filemanager to idle
+    t =    63.24s     Find the "browser.media.advanced" Button
+    t =    64.01s     Check for interrupting elements affecting "browser.media.advanced" Button
+    t =    64.34s         Wait for com.apple.springboard to idle
+    t =    64.40s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    64.41s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    64.42s     Synthesize event
+    t =    64.82s     Wait for local.personal.filemanager to idle
+    t =    65.65s Waiting 60.0s for "detection.video" Button to exist
+    t =    66.72s     Checking `Expect predicate `existsNoRetry == 1` for object "detection.video" Button`
+    t =    66.72s         Checking existence of `"detection.video" Button`
+    t =    72.61s         Capturing element debug description
+    t =    72.68s     Checking `Expect predicate `existsNoRetry == 1` for object "detection.video" Button`
+    t =    72.68s         Checking existence of `"detection.video" Button`
+    t =    81.56s         Capturing element debug description
+    t =    81.66s     Checking `Expect predicate `existsNoRetry == 1` for object "detection.video" Button`
+    t =    81.66s         Checking existence of `"detection.video" Button`
+    t =    87.48s         Capturing element debug description
+    t =    87.68s     Checking `Expect predicate `existsNoRetry == 1` for object "detection.video" Button`
+    t =    87.68s         Checking existence of `"detection.video" Button`
+    t =    89.79s Find the Target Application 'local.personal.filemanager'
+    t =    90.58s Added attachment named 'Advanced Detection results'
+    t =    90.58s Tap "detection.video" Button
+    t =    90.58s     Wait for local.personal.filemanager to idle
+    t =    90.59s     Find the "detection.video" Button
+    t =    91.24s     Check for interrupting elements affecting "detection.video" Button
+    t =    91.47s         Wait for com.apple.springboard to idle
+    t =    91.53s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    91.53s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    91.54s     Synthesize event
+    t =    91.87s     Wait for local.personal.filemanager to idle
+    t =    92.49s Waiting 20.0s for "streamOptions.download" Button to exist
+    t =    93.53s     Checking `Expect predicate `existsNoRetry == 1` for object "streamOptions.download" Button`
+    t =    93.53s         Checking existence of `"streamOptions.download" Button`
+    t =    94.05s Find the Target Application 'local.personal.filemanager'
+    t =    94.76s Added attachment named 'Qualities of a found video'
+    t =    94.76s Tap "streamOptions.download" Button
+    t =    94.76s     Wait for local.personal.filemanager to idle
+    t =    94.77s     Find the "streamOptions.download" Button
+    t =    95.15s     Check for interrupting elements affecting "streamOptions.download" Button
+    t =    95.41s         Wait for com.apple.springboard to idle
+    t =    95.46s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    95.46s Ignoring failure to get hierarchy for remote element in process 2380 (Error getting main window kAXErrorServerNotFound)
+    t =    95.47s     Synthesize event
+    t =    95.87s     Wait for local.personal.filemanager to idle
+    t =    96.65s Waiting 20.0s for "download.row" Any to exist
+    t =    97.71s     Checking `Expect predicate `existsNoRetry == 1` for object "download.row" Any`
+    t =    97.71s         Checking existence of `"download.row" Any`
+    t =   107.44s         Capturing element debug description
+    t =   107.65s     Checking `Expect predicate `existsNoRetry == 1` for object "download.row" Any`
+    t =   107.65s         Checking existence of `"download.row" Any`
+    t =   110.91s         Capturing element debug description
+    t =   111.73s     Checking `Expect predicate `existsNoRetry == 1` for object "download.row" Any`
+    t =   111.73s         Checking existence of `"download.row" Any`
+    t =   114.30s         Capturing element debug description
+    t =   114.70s     Checking `Expect predicate `existsNoRetry == 1` for object "download.row" Any`
+    t =   114.70s         Checking existence of `"download.row" Any`
+    t =   116.92s         Capturing element debug description
+    t =   116.92s     Checking existence of `"download.row" Any`
+    t =   118.67s Collecting debug information to assist test failure triage
+    t =   118.67s     Requesting snapshot of accessibility hierarchy for app with pid 4396
+/Users/runner/work/filemanager-ipad/filemanager-ipad/Tests/UI/BrowserDownloadUITests.swift:132: error: -[FileManagerUITests.BrowserDownloadUITests testAdvancedDetectionFindsAndSavesAVideo] : XCTAssertTrue failed
+    t =   119.51s Tear Down
+Test Case '-[FileManagerUITests.BrowserDownloadUITests testAdvancedDetectionFindsAndSavesAVideo]' failed (119.960 seconds).
+Test Suite 'BrowserDownloadUITests' failed at 2026-12-31 09:40:38.058.
+	 Executed 1 test, with 1 failure (0 unexpected) in 119.960 (119.981) seconds
+Test Suite 'FileManagerUITests.xctest' failed at 2026-12-31 09:40:38.058.
+	 Executed 1 test, with 1 failure (0 unexpected) in 119.960 (119.982) seconds
+Test Suite 'Selected tests' failed at 2026-12-31 09:40:38.058.
+	 Executed 1 test, with 1 failure (0 unexpected) in 119.960 (119.984) seconds
+2026-12-31 09:40:38.509 xcodebuild[1449:1803376] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:40:38.513 xcodebuild[1449:1803376] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:40:38.550 xcodebuild[1449:1803376] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:40:39.292 xcodebuild[1449:1803376] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:40:39.293 xcodebuild[1449:1803376] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:40:39.294 xcodebuild[1449:1803376] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:40:39.734 xcodebuild[1449:1803376] [MT] IDETestOperationsObserverDebug: 143.642 elapsed -- Testing started completed.
+2026-12-31 09:40:39.734 xcodebuild[1449:1803376] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2026-12-31 09:40:39.734 xcodebuild[1449:1803376] [MT] IDETestOperationsObserverDebug: 143.643 sec, +143.642 sec -- end
+
+Test session results, code coverage, and logs:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+Failing tests:
+	BrowserDownloadUITests.testAdvancedDetectionFindsAndSavesAVideo()
+
+** TEST EXECUTE FAILED **
+
+Testing started

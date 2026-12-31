@@ -1,0 +1,8 @@
+127.0.0.1 - - [31/Dec/2026 09:43:44] "HEAD /browser-controls/first HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:44:52] "GET /browser-media/page HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:44:55] "GET /browser-media/player HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:44:56] "GET /browser-media/opaque-hls HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:44:56] "GET /browser-media/opaque-dash HTTP/1.1" 200 -
+127.0.0.1 - - [31/Dec/2026 09:44:56] code 404, message File not found
+127.0.0.1 - - [31/Dec/2026 09:44:56] "GET /favicon.ico HTTP/1.1" 404 -
+127.0.0.1 - - [31/Dec/2026 09:44:56] "GET /Streams/reference.mp4 HTTP/1.1" 200 -

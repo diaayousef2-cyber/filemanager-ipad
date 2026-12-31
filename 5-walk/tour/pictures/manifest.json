@@ -1,0 +1,35 @@
+[
+  {
+    "attachments" : [
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "89960898-D4CD-427E-BB8B-3F2DD1432CF7.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Overview with a group_0_9B5A5B3A-1DEF-42CC-ABBF-F3084502C8CF.png",
+        "timestamp" : 1798710776.532
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "7B7D2843-6A1A-451B-AA1D-CD1E698F5B43.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "New tab group_0_285A3D36-831E-431A-9972-C542DFB7227D.png",
+        "timestamp" : 1798710728.517
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "E238336F-C036-4684-BF42-85D66EA00683.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Overview without groups_0_476C27C8-9C67-43E1-8141-C4F6CE52FAAF.png",
+        "timestamp" : 1798710713.908
+      }
+    ],
+    "testIdentifier" : "BrowserChromeUITests/testTabGroupsInTheOverviewAndCardSizes()",
+    "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/BrowserChromeUITests/testTabGroupsInTheOverviewAndCardSizes"
+  }
+]

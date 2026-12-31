@@ -1,0 +1,5 @@
+walk FileManagerUITests/BrowserDownloadUITests/testAdvancedDetectionFindsAndSavesAVideo: 65, 156 s
+walk FileManagerUITests/BrowserDownloadUITests/testDownloadDiscoveredStreamFromBrowserPanel: 0, 125 s
+walk FileManagerUITests/BrowserDownloadUITests/testTouchToolbarTabCommandsSettingsAndIncognito: 0, 194 s
+walk FileManagerUITests/BrowserChromeUITests/testOverviewAddressSwipeCollapsingBarsAndReader: 65, 130 s
+walk FileManagerUITests/BrowserChromeUITests/testTabGroupsInTheOverviewAndCardSizes: 0, 158 s
