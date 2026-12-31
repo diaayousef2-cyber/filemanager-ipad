@@ -1,0 +1,71 @@
+[
+  {
+    "attachments" : [
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "379B6C69-D21D-4738-94DF-CC748B1AFE50.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Retained kept.bin in public Downloads_0_1CBAC5CE-8430-4AAC-8CB1-9E8819499F64.png",
+        "timestamp" : 1798710208.875
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "C4DE3DCC-DCEC-48B6-917E-FB7ABC593DC2.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Only the completed download row was cleared_0_217ECC35-CA00-4ABD-813F-EE1EE42DCB88.png",
+        "timestamp" : 1798710192.673
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "FF3AA3EE-7BBD-4C43-A760-18E6FAACADFC.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Completed download native confirmation_0_840FEB0E-9D61-4CB2-B975-E5B4F59D7C8B.png",
+        "timestamp" : 1798710185.769
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "9441329E-F8CF-430E-867C-E66E481A9F16.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Actual enabled native Clear Finished choice, keyboard dismissed_0_2C2F0681-6FE5-40E6-A5C7-25C1FEB34926.png",
+        "timestamp" : 1798710180.569
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "64BBD87A-E1CE-483F-8E38-3EC50E621465.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Completed download native confirmation_0_9C6AAEF8-0F17-464B-85D9-B74B4D06BB58.png",
+        "timestamp" : 1798710163.165
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "DC25AE67-078B-4529-AD7B-EF05A032A6DA.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Actual enabled native Clear Finished choice, keyboard dismissed_0_779CAF3D-9131-472F-B033-5158B207F18C.png",
+        "timestamp" : 1798710157.615
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "952B07BB-69C8-430E-A662-3623552D2B0A.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Finished download with keyboard still shown_0_3D6803A9-A70E-45E0-B92E-5F324D22DC4D.png",
+        "timestamp" : 1798710127.189
+      }
+    ],
+    "testIdentifier" : "ComprehensiveTransferDownloadUITests/testClearingCompletedDownloadLetsUserCancelThenKeepFileAndRemovesOnlyTheRow()",
+    "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/ComprehensiveTransferDownloadUITests/testClearingCompletedDownloadLetsUserCancelThenKeepFileAndRemovesOnlyTheRow"
+  }
+]

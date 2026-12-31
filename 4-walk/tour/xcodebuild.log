@@ -1,0 +1,344 @@
+Command line invocation:
+    /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/xcodebuild test-without-building -xctestrun build/TestDerivedData/Build/Products/FileManager_iphonesimulator27.1-arm64.xctestrun -destination "platform=iOS Simulator,id=AFB5081C-5C5C-4641-9D87-655A12D168E5" -resultBundlePath build/Tour.xcresult -parallel-testing-enabled NO -collect-test-diagnostics never -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 600 "-only-testing:FileManagerUITests/ComprehensiveTransferDownloadUITests/testClearingCompletedDownloadLetsUserCancelThenKeepFileAndRemovesOnlyTheRow"
+
+Writing result bundle at path:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+2026-12-31 09:39:45.695 xcodebuild[65539:751038] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:39:59.504053+0000 FileManagerUITests-Runner[66346:752890] [Default] Running tests...
+2026-12-31 09:39:59.598394+0000 FileManagerUITests-Runner[66346:752890] [UIKit App Config] Update the Info.plist: Launch screens will soon be required.
+    t =      nans Interface orientation changed to Landscape Right
+Test Suite 'Selected tests' started at 2026-12-31 09:40:08.072.
+Test Suite 'FileManagerUITests.xctest' started at 2026-12-31 09:40:08.073.
+Test Suite 'ComprehensiveTransferDownloadUITests' started at 2026-12-31 09:40:08.073.
+Test Case '-[FileManagerUITests.ComprehensiveTransferDownloadUITests testClearingCompletedDownloadLetsUserCancelThenKeepFileAndRemovesOnlyTheRow]' started.
+    t =     0.03s Start Test at 2026-12-31 09:40:08.105
+    t =     0.11s Set Up
+    t =     0.14s Open local.personal.filemanager
+    t =     0.14s     Launch local.personal.filemanager
+2026-12-31 09:40:08.768 xcodebuild[65539:751038] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+2026-12-31 09:40:08.768 xcodebuild[65539:751038] [MT] IDELaunchParametersSnapshot: no debugger version
+2026-12-31 09:40:08.925 xcodebuild[65539:751038] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+objc[66346]: Class UIAccessibilityLoaderWebShared is implemented in both /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebKit.axbundle/WebKit (0x10784c398) and /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebCore.axbundle/WebCore (0x107940310). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+    t =    17.86s         Setting up automation session
+    t =    24.02s         Wait for local.personal.filemanager to idle
+    t =    28.11s Checking existence of `"downloads.menu" Any`
+    t =    39.95s Waiting 28.0s for "browser.downloads" Any to exist
+    t =    40.97s     Checking `Expect predicate `existsNoRetry == 1` for object "browser.downloads" Any`
+    t =    40.97s         Checking existence of `"browser.downloads" Any`
+    t =    49.80s Tap "browser.downloads" Any
+    t =    49.80s     Wait for local.personal.filemanager to idle
+    t =    52.88s     Find the "browser.downloads" Any
+    t =    61.03s     Check for interrupting elements affecting "browser.downloads" Button
+    t =    62.49s         Wait for com.apple.springboard to idle
+    t =    62.66s     Synthesize event
+    t =    62.70s         Scroll element to visible
+    t =    62.79s         Find the "browser.downloads" Button
+    t =    64.09s         Computed hit point {-1, -1} after scrolling to visible
+    t =    64.56s     Wait for local.personal.filemanager to idle
+    t =    65.88s Waiting 8.0s for "downloads.menu" Any to exist
+    t =    66.95s     Checking `Expect predicate `existsNoRetry == 1` for object "downloads.menu" Any`
+    t =    66.95s         Checking existence of `"downloads.menu" Any`
+    t =    73.26s Waiting 8.0s for "browser.downloadURL" Any to exist
+    t =    74.29s     Checking `Expect predicate `existsNoRetry == 1` for object "browser.downloadURL" Any`
+    t =    74.29s         Checking existence of `"browser.downloadURL" Any`
+    t =    76.23s Tap "browser.downloadURL" Any
+    t =    76.23s     Wait for local.personal.filemanager to idle
+    t =    76.26s     Find the "browser.downloadURL" Any
+    t =    77.64s     Check for interrupting elements affecting "browser.downloadURL" TextField
+    t =    77.91s         Wait for com.apple.springboard to idle
+    t =    78.25s     Synthesize event
+    t =    78.57s     Wait for local.personal.filemanager to idle
+    t =    80.51s Type 'http://127.0.0.1:8...' into Target Application 'local.personal.filemanager'
+    t =    80.52s     Wait for local.personal.filemanager to idle
+    t =    81.03s     Find the Target Application 'local.personal.filemanager'
+    t =    82.98s     Check for interrupting elements affecting "File Manager" Application
+    t =    83.82s         Wait for com.apple.springboard to idle
+    t =    83.87s     Synthesize event
+    t =    83.99s         Get number of matches for: Elements containing elements matching predicate 'hasKeyboardFocus == 1'
+    t =    85.57s     Wait for local.personal.filemanager to idle
+    t =    85.59s Waiting 8.0s for "Download Link" Button to exist
+    t =    86.62s     Checking `Expect predicate `existsNoRetry == 1` for object "Download Link" Button`
+    t =    86.62s         Checking existence of `"Download Link" Button`
+    t =    91.21s Tap "Download Link" Button
+    t =    91.21s     Wait for local.personal.filemanager to idle
+    t =    91.23s     Find the "Download Link" Button
+    t =    94.97s     Check for interrupting elements affecting "arrow.down.circle.fill" Button
+    t =    95.57s         Wait for com.apple.springboard to idle
+    t =    95.65s     Synthesize event
+    t =    96.02s     Wait for local.personal.filemanager to idle
+    t =    97.34s Waiting 20.0s for "download.row" Button to exist
+    t =    98.41s     Checking `Expect predicate `existsNoRetry == 1` for object "download.row" Button`
+    t =    98.42s         Checking existence of `"download.row" Button`
+    t =   106.10s Waiting 30.0s for "Open" Button to exist
+    t =   107.15s     Checking `Expect predicate `existsNoRetry == 1` for object "Open" Button`
+    t =   107.15s         Checking existence of `"Open" Button`
+    t =   113.07s Find the Target Application 'local.personal.filemanager'
+    t =   113.71s Get all elements bound by index for: Descendants matching type Keyboard
+    t =   114.52s Find the Keyboard (Element at index 0)
+    t =   114.86s Get number of matches for: Elements matching predicate 'label == "Hide keyboard"'
+    t =   115.40s Find the Button (First Match)
+    t =   116.45s Find the "Hide keyboard" Button
+    t =   117.55s Find the Keyboard at {{0.0, 461.0}, {1210.0, 370.0}}
+    t =   118.37s Find the Target Application 'local.personal.filemanager'
+    t =   119.12s Added attachment named 'Finished download with keyboard still shown'
+    t =   119.12s Find the Target Application 'local.personal.filemanager'
+    t =   119.48s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (1138.0, 771.2)
+    t =   119.48s     Wait for local.personal.filemanager to idle
+    t =   119.48s     Find the Target Application 'local.personal.filemanager'
+    t =   119.73s     Check for interrupting elements affecting "File Manager" Application
+    t =   120.04s         Wait for com.apple.springboard to idle
+    t =   120.09s     Synthesize event
+    t =   120.10s         Find the Target Application 'local.personal.filemanager'
+    t =   120.45s         Find the Target Application 'local.personal.filemanager'
+    t =   121.07s         Find the Target Application 'local.personal.filemanager'
+    t =   121.96s     Wait for local.personal.filemanager to idle
+    t =   123.70s Find the Target Application 'local.personal.filemanager'
+    t =   123.99s Get all elements bound by index for: Descendants matching type Keyboard
+    t =   124.28s Get number of matches for: Elements matching predicate '"download.row" IN identifiers'
+    t =   125.36s Checking existence of `"download.row" Button`
+    t =   129.54s Find the "download.row" Button
+    t =   133.42s Find the "download.row" Button
+    t =   134.95s Find the "download.row" Button
+    t =   137.44s Checking existence of `"Open" Button`
+    t =   139.10s Find the "Open" Button
+    t =   140.00s Find the Target Application 'local.personal.filemanager'
+    t =   140.12s Get all elements bound by index for: Descendants matching type Keyboard
+    t =   140.28s Waiting 8.0s for "downloads.menu" Button to exist
+    t =   141.31s     Checking `Expect predicate `existsNoRetry == 1` for object "downloads.menu" Button`
+    t =   141.32s         Checking existence of `"downloads.menu" Button`
+    t =   141.78s Get number of matches for: Elements matching predicate '"downloads.menu" IN identifiers'
+    t =   142.35s Find the "downloads.menu" Button
+    t =   142.93s Find the "downloads.menu" Button
+    t =   143.31s Find the "Downloads" NavigationBar
+    t =   143.59s Find the Target Application 'local.personal.filemanager'
+    t =   143.70s Find the Target Application 'local.personal.filemanager'
+    t =   143.80s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (1167.0, 168.0)
+    t =   143.80s     Wait for local.personal.filemanager to idle
+    t =   143.81s     Find the Target Application 'local.personal.filemanager'
+    t =   143.92s     Check for interrupting elements affecting "File Manager" Application
+    t =   144.06s         Wait for com.apple.springboard to idle
+    t =   144.09s     Synthesize event
+    t =   144.10s         Find the Target Application 'local.personal.filemanager'
+    t =   144.20s         Find the Target Application 'local.personal.filemanager'
+    t =   144.31s         Find the Target Application 'local.personal.filemanager'
+    t =   144.75s     Wait for local.personal.filemanager to idle
+    t =   146.21s Waiting 8.0s for Button (First Match) to exist
+    t =   147.25s     Checking `Expect predicate `existsNoRetry == 1` for object Button (First Match)`
+    t =   147.25s         Checking existence of `Button (First Match)`
+    t =   147.63s Get number of matches for: Elements matching predicate 'label == "Clear Finished"'
+    t =   147.87s Find the Button (First Match)
+    t =   148.13s Find the "Clear Finished" Button
+    t =   148.27s Find the Target Application 'local.personal.filemanager'
+    t =   148.36s Checking existence of `Button (First Match)`
+    t =   148.49s Find the Button (First Match)
+    t =   148.64s Find the "Resume All" Button
+    t =   148.78s Checking existence of `Button (First Match)`
+    t =   148.92s Find the Button (First Match)
+    t =   149.06s Find the "Speed Limit" Button
+    t =   149.54s Added attachment named 'Actual enabled native Clear Finished choice, keyboard dismissed'
+    t =   149.54s Find the Target Application 'local.personal.filemanager'
+    t =   149.63s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (1074.0, 417.5)
+    t =   149.63s     Wait for local.personal.filemanager to idle
+    t =   149.64s     Find the Target Application 'local.personal.filemanager'
+    t =   149.75s     Check for interrupting elements affecting "File Manager" Application
+    t =   149.86s         Wait for com.apple.springboard to idle
+    t =   149.90s     Synthesize event
+    t =   149.90s         Find the Target Application 'local.personal.filemanager'
+    t =   149.99s         Find the Target Application 'local.personal.filemanager'
+    t =   150.08s         Find the Target Application 'local.personal.filemanager'
+    t =   150.46s     Wait for local.personal.filemanager to idle
+    t =   151.86s Waiting 8.0s for "Remove 1 download?" Alert to exist
+    t =   152.89s     Checking `Expect predicate `existsNoRetry == 1` for object "Remove 1 download?" Alert`
+    t =   152.89s         Checking existence of `"Remove 1 download?" Alert`
+    t =   153.04s Checking existence of `StaticText (First Match)`
+    t =   153.43s Get number of matches for: Elements matching predicate 'label == "Cancel"'
+    t =   153.75s Find the Button (First Match)
+    t =   154.03s Get number of matches for: Elements matching predicate 'label == "Keep File"'
+    t =   154.17s Find the Button (First Match)
+    t =   154.49s Get number of matches for: Elements matching predicate 'label == "Delete File Too"'
+    t =   154.55s Find the Button (First Match)
+    t =   155.09s Added attachment named 'Completed download native confirmation'
+    t =   155.09s Waiting 8.0s for "Cancel" Button to exist
+    t =   156.11s     Checking `Expect predicate `existsNoRetry == 1` for object "Cancel" Button`
+    t =   156.12s         Checking existence of `"Cancel" Button`
+    t =   156.19s Tap "Cancel" Button
+    t =   156.19s     Wait for local.personal.filemanager to idle
+    t =   156.19s     Find the "Cancel" Button
+    t =   156.26s     Check for interrupting elements affecting "Cancel" Button
+    t =   156.49s         Wait for com.apple.springboard to idle
+    t =   156.52s     Synthesize event
+    t =   156.87s     Wait for local.personal.filemanager to idle
+    t =   157.31s Waiting 8.0s for "Remove 1 download?" Alert to not exist
+    t =   158.36s     Checking `Expect predicate `existsNoRetry == 0` for object "Remove 1 download?" Alert`
+    t =   158.37s         Checking existence of `"Remove 1 download?" Alert`
+    t =   158.73s Waiting 8.0s for "download.row" Button to exist
+    t =   159.78s     Checking `Expect predicate `existsNoRetry == 1` for object "download.row" Button`
+    t =   159.78s         Checking existence of `"download.row" Button`
+    t =   160.23s Get number of matches for: Elements matching predicate '"download.row" IN identifiers'
+    t =   160.38s Checking existence of `"download.row" Button`
+    t =   160.89s Find the "download.row" Button
+    t =   161.31s Find the "download.row" Button
+    t =   161.74s Find the "download.row" Button
+    t =   162.20s Checking existence of `"Open" Button`
+    t =   162.68s Find the "Open" Button
+    t =   163.23s Find the Target Application 'local.personal.filemanager'
+    t =   163.32s Get all elements bound by index for: Descendants matching type Keyboard
+    t =   163.43s Waiting 8.0s for "downloads.menu" Button to exist
+    t =   164.46s     Checking `Expect predicate `existsNoRetry == 1` for object "downloads.menu" Button`
+    t =   164.46s         Checking existence of `"downloads.menu" Button`
+    t =   164.69s Get number of matches for: Elements matching predicate '"downloads.menu" IN identifiers'
+    t =   164.95s Find the "downloads.menu" Button
+    t =   165.37s Find the "downloads.menu" Button
+    t =   165.82s Find the "Downloads" NavigationBar
+    t =   166.15s Find the Target Application 'local.personal.filemanager'
+    t =   166.25s Find the Target Application 'local.personal.filemanager'
+    t =   166.37s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (1167.0, 168.0)
+    t =   166.37s     Wait for local.personal.filemanager to idle
+    t =   166.38s     Find the Target Application 'local.personal.filemanager'
+    t =   166.49s     Check for interrupting elements affecting "File Manager" Application
+    t =   166.62s         Wait for com.apple.springboard to idle
+    t =   166.65s     Synthesize event
+    t =   166.66s         Find the Target Application 'local.personal.filemanager'
+    t =   166.75s         Find the Target Application 'local.personal.filemanager'
+    t =   166.91s         Find the Target Application 'local.personal.filemanager'
+    t =   167.32s     Wait for local.personal.filemanager to idle
+    t =   168.29s Waiting 8.0s for Button (First Match) to exist
+    t =   169.31s     Checking `Expect predicate `existsNoRetry == 1` for object Button (First Match)`
+    t =   169.31s         Checking existence of `Button (First Match)`
+    t =   169.82s Get number of matches for: Elements matching predicate 'label == "Clear Finished"'
+    t =   170.05s Find the Button (First Match)
+    t =   170.50s Find the "Clear Finished" Button
+    t =   170.93s Find the Target Application 'local.personal.filemanager'
+    t =   171.05s Checking existence of `Button (First Match)`
+    t =   171.21s Find the Button (First Match)
+    t =   171.37s Find the "Resume All" Button
+    t =   171.53s Checking existence of `Button (First Match)`
+    t =   171.65s Find the Button (First Match)
+    t =   171.85s Find the "Speed Limit" Button
+    t =   172.50s Added attachment named 'Actual enabled native Clear Finished choice, keyboard dismissed'
+    t =   172.50s Find the Target Application 'local.personal.filemanager'
+    t =   172.59s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (1074.0, 417.5)
+    t =   172.59s     Wait for local.personal.filemanager to idle
+    t =   172.60s     Find the Target Application 'local.personal.filemanager'
+    t =   172.72s     Check for interrupting elements affecting "File Manager" Application
+    t =   172.84s         Wait for com.apple.springboard to idle
+    t =   172.88s     Synthesize event
+    t =   172.89s         Find the Target Application 'local.personal.filemanager'
+    t =   172.98s         Find the Target Application 'local.personal.filemanager'
+    t =   173.08s         Find the Target Application 'local.personal.filemanager'
+    t =   173.48s     Wait for local.personal.filemanager to idle
+    t =   174.78s Waiting 8.0s for "Remove 1 download?" Alert to exist
+    t =   175.81s     Checking `Expect predicate `existsNoRetry == 1` for object "Remove 1 download?" Alert`
+    t =   175.81s         Checking existence of `"Remove 1 download?" Alert`
+    t =   175.91s Checking existence of `StaticText (First Match)`
+    t =   176.27s Get number of matches for: Elements matching predicate 'label == "Cancel"'
+    t =   176.46s Find the Button (First Match)
+    t =   176.73s Get number of matches for: Elements matching predicate 'label == "Keep File"'
+    t =   176.87s Find the Button (First Match)
+    t =   177.02s Get number of matches for: Elements matching predicate 'label == "Delete File Too"'
+    t =   177.08s Find the Button (First Match)
+    t =   177.70s Added attachment named 'Completed download native confirmation'
+    t =   177.70s Waiting 8.0s for "Keep File" Button to exist
+    t =   178.73s     Checking `Expect predicate `existsNoRetry == 1` for object "Keep File" Button`
+    t =   178.73s         Checking existence of `"Keep File" Button`
+    t =   178.82s Tap "Keep File" Button
+    t =   178.82s     Wait for local.personal.filemanager to idle
+    t =   178.82s     Find the "Keep File" Button
+    t =   178.88s     Check for interrupting elements affecting "Keep File" Button
+    t =   179.10s         Wait for com.apple.springboard to idle
+    t =   179.13s     Synthesize event
+    t =   179.44s     Wait for local.personal.filemanager to idle
+    t =   179.93s Waiting 8.0s for "Remove 1 download?" Alert to not exist
+    t =   180.94s     Checking `Expect predicate `existsNoRetry == 0` for object "Remove 1 download?" Alert`
+    t =   180.94s         Checking existence of `"Remove 1 download?" Alert`
+    t =   181.38s Waiting 8.0s for "download.row" Button to not exist
+    t =   182.41s     Checking `Expect predicate `existsNoRetry == 0` for object "download.row" Button`
+    t =   182.42s         Checking existence of `"download.row" Button`
+    t =   182.86s Get number of matches for: Elements matching predicate '"download.row" IN identifiers'
+    t =   182.97s Waiting 8.0s for "No Downloads Yet" StaticText to exist
+    t =   184.02s     Checking `Expect predicate `existsNoRetry == 1` for object "No Downloads Yet" StaticText`
+    t =   184.02s         Checking existence of `"No Downloads Yet" StaticText`
+    t =   184.60s Added attachment named 'Only the completed download row was cleared'
+    t =   184.60s Checking existence of `WebView (First Match)`
+    t =   184.78s Find the WebView (First Match)
+    t =   184.97s Find the WebView at {{0.0, 32.0}, {1210.0, 782.0}}
+    t =   185.21s Find the WebView at {{0.0, 32.0}, {1210.0, 782.0}}
+    t =   185.47s Find the WebView at {{0.0, 32.0}, {1210.0, 782.0}}
+    t =   185.70s Find the "Downloads" NavigationBar
+    t =   185.96s Find the Target Application 'local.personal.filemanager'
+    t =   186.06s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (399.3, 423.0)
+    t =   186.06s     Wait for local.personal.filemanager to idle
+    t =   186.07s     Find the Target Application 'local.personal.filemanager'
+    t =   186.16s     Check for interrupting elements affecting "File Manager" Application
+    t =   186.26s         Wait for com.apple.springboard to idle
+    t =   186.29s     Synthesize event
+    t =   186.30s         Find the Target Application 'local.personal.filemanager'
+    t =   186.40s         Find the Target Application 'local.personal.filemanager'
+    t =   186.50s         Find the Target Application 'local.personal.filemanager'
+    t =   186.88s     Wait for local.personal.filemanager to idle
+    t =   186.95s Waiting 8.0s for "Downloads" NavigationBar to not exist
+    t =   188.00s     Checking `Expect predicate `existsNoRetry == 0` for object "Downloads" NavigationBar`
+    t =   188.00s         Checking existence of `"Downloads" NavigationBar`
+    t =   189.20s Waiting 8.0s for "browser.files" Button to exist
+    t =   190.23s     Checking `Expect predicate `existsNoRetry == 1` for object "browser.files" Button`
+    t =   190.23s         Checking existence of `"browser.files" Button`
+    t =   190.28s Tap "browser.files" Button
+    t =   190.28s     Wait for local.personal.filemanager to idle
+    t =   190.29s     Find the "browser.files" Button
+    t =   190.33s     Check for interrupting elements affecting "browser.files" Button
+    t =   190.42s         Wait for com.apple.springboard to idle
+    t =   190.46s     Synthesize event
+    t =   190.77s     Wait for local.personal.filemanager to idle
+    t =   192.39s Waiting 8.0s for "explorer.browser" Any to exist
+    t =   193.43s     Checking `Expect predicate `existsNoRetry == 1` for object "explorer.browser" Any`
+    t =   193.43s         Checking existence of `"explorer.browser" Any`
+    t =   193.54s Waiting 8.0s for "item.Downloads" Cell to exist
+    t =   194.60s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Downloads" Cell`
+    t =   194.60s         Checking existence of `"item.Downloads" Cell`
+    t =   194.82s Tap "item.Downloads" Cell
+    t =   194.82s     Wait for local.personal.filemanager to idle
+    t =   194.84s     Find the "item.Downloads" Cell
+    t =   195.06s     Check for interrupting elements affecting "item.Downloads" Cell
+    t =   195.30s         Wait for com.apple.springboard to idle
+    t =   195.33s     Synthesize event
+    t =   195.37s         Scroll element to visible
+    t =   195.37s                 Retrying failed scroll-to-visible with containing cell Cell, {{20.0, 282.0}, {1170.0, 56.0}}, identifier: 'item.Downloads'
+    t =   195.37s         Find the "item.Downloads" Cell
+    t =   195.64s         Computed hit point {-1, -1} after scrolling to visible
+    t =   195.94s     Wait for local.personal.filemanager to idle
+    t =   196.79s Waiting 8.0s for "explorer.items" CollectionView to exist
+    t =   197.81s     Checking `Expect predicate `existsNoRetry == 1` for object "explorer.items" CollectionView`
+    t =   197.81s         Checking existence of `"explorer.items" CollectionView`
+    t =   198.01s Waiting 12.0s for "item.kept.bin" Cell to exist
+    t =   199.08s     Checking `Expect predicate `existsNoRetry == 1` for object "item.kept.bin" Cell`
+    t =   199.08s         Checking existence of `"item.kept.bin" Cell`
+    t =   199.40s Get number of matches for: Elements matching predicate '"item.kept.bin" IN identifiers'
+    t =   199.67s Find the "item.kept.bin" Cell
+    t =   199.94s Find the "explorer.items" CollectionView
+    t =   200.21s Find the Target Application 'local.personal.filemanager'
+    t =   200.80s Added attachment named 'Retained kept.bin in public Downloads'
+    t =   200.81s Tear Down
+Test Case '-[FileManagerUITests.ComprehensiveTransferDownloadUITests testClearingCompletedDownloadLetsUserCancelThenKeepFileAndRemovesOnlyTheRow]' passed (201.159 seconds).
+Test Suite 'ComprehensiveTransferDownloadUITests' passed at 2026-12-31 09:43:29.264.
+	 Executed 1 test, with 0 failures (0 unexpected) in 201.159 (201.191) seconds
+Test Suite 'FileManagerUITests.xctest' passed at 2026-12-31 09:43:29.265.
+	 Executed 1 test, with 0 failures (0 unexpected) in 201.159 (201.191) seconds
+Test Suite 'Selected tests' passed at 2026-12-31 09:43:29.265.
+	 Executed 1 test, with 0 failures (0 unexpected) in 201.159 (201.193) seconds
+2026-12-31 09:43:29.864 xcodebuild[65539:751038] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:43:29.865 xcodebuild[65539:751038] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:43:29.871 xcodebuild[65539:751038] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:43:30.112 xcodebuild[65539:751038] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:43:30.112 xcodebuild[65539:751038] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:43:30.114 xcodebuild[65539:751038] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:43:30.622 xcodebuild[65539:751038] [MT] IDETestOperationsObserverDebug: 225.122 elapsed -- Testing started completed.
+2026-12-31 09:43:30.622 xcodebuild[65539:751038] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2026-12-31 09:43:30.622 xcodebuild[65539:751038] [MT] IDETestOperationsObserverDebug: 225.122 sec, +225.122 sec -- end
+
+Test session results, code coverage, and logs:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+** TEST EXECUTE SUCCEEDED **
+
+Testing started

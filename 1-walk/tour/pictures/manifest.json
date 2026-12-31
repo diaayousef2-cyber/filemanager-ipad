@@ -1,0 +1,143 @@
+[
+  {
+    "attachments" : [
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "F50F855E-DFC6-4F88-B833-CB1CBF7DADEA.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Dock touch scene_0_246CB65E-03E7-404C-B891-5AFF7405109E.png",
+        "timestamp" : 1798709457.774
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "541667AF-369D-4A31-8F45-460C3B951A96.txt",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Dock touch observations_0_D904E9F2-A2D5-4897-B9ED-3062D338A185.txt",
+        "timestamp" : 1798709457.388
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "98DF72AE-AA03-4995-BBDB-81AFB143FFAE.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "PrivateViewersBesideADockedFilm 03 Reachable after scrolling, Song_0_29B5B742-269D-46FD-87B9-7003BCC00CD0.wav",
+        "timestamp" : 1798709376.085
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "7A52E6B6-0698-47D4-BB25-377ADF9630B2.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Dock touch scene_0_4CA05628-A84A-4C55-BB4C-5AAC36A19FCA.png",
+        "timestamp" : 1798709363.212
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "9B6BE3FF-28C1-40B1-974A-5796DC959F3C.txt",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Dock touch observations_0_D98FCDED-2FC4-4815-80DD-0A7A700E514B.txt",
+        "timestamp" : 1798709362.653
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "748C8218-C3C1-42CE-B1F3-A0C2F583AF56.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Dock touch scene_0_B6AD8875-ACB7-48BC-950C-3C7AF2CE8DC9.png",
+        "timestamp" : 1798709330.131
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "4F438FD3-D351-4BF2-A07F-6FAC36FEC639.txt",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Dock touch observations_0_69C8761D-1D3A-42A5-A4E4-5E2C1C688CB0.txt",
+        "timestamp" : 1798709329.769
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "C2AABE4E-4C85-4781-B444-776A3698B389.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Dock touch scene_0_CC27134C-C1CE-4DD3-A2CB-A6AB9E078934.png",
+        "timestamp" : 1798709329.766
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "0698C213-C6B0-46F4-A29E-AAB707BA65D9.txt",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Dock touch observations_0_404CDCD3-662F-4606-8006-B8EF8E852ABB.txt",
+        "timestamp" : 1798709329.286
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "93A95730-6780-42DB-A631-FB7B1EE04E84.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "PrivateViewersBesideADockedFilm 02 Actual Film and divider, Dock Left_0_53066470-C0A4-497E-9D96-D801C42FC2E0.png",
+        "timestamp" : 1798709316.923
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "54955191-0CF3-4A75-A4CD-96D77C448EA5.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "PrivateViewersBesideADockedFilm 01 Actual Film and divider, Dock Right_0_2EE96FC5-0265-4A75-A0A0-5ACFB8449FBD.png",
+        "timestamp" : 1798709247.818
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "2BA54596-F16A-44B0-8DE4-E9199B506631.txt",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Film.mp4 pause result hierarchy_0_406165A8-3F96-4589-ABB9-0F65E2ED8549.txt",
+        "timestamp" : 1798709214.713
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "89DEC1D5-6A19-42E6-946C-8F41006A78E1.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Film.mp4 pause result screen_0_4B409E00-5B8F-4862-9DBB-5BF71F8FD942.png",
+        "timestamp" : 1798709214.709
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "FD48E753-E4AC-4DC4-8444-906131E7ED6C.txt",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Film.mp4 pre-pause scene and latest tree hierarchy_0_8B376F21-EFD0-423F-93E3-164FAB704C6D.txt",
+        "timestamp" : 1798709213.409
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "788A866B-EA33-4E00-B255-FCF510EB908B.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Film.mp4 pre-pause scene and latest tree screen_0_BEA0D2BD-6186-4F2C-9D9A-EECF0904055F.png",
+        "timestamp" : 1798709213.288
+      }
+    ],
+    "testIdentifier" : "CornerClearanceUITests/testPrivateViewersBesideADockedFilm()",
+    "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/CornerClearanceUITests/testPrivateViewersBesideADockedFilm"
+  }
+]

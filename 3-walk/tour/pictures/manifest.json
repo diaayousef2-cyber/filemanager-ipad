@@ -1,0 +1,26 @@
+[
+  {
+    "attachments" : [
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "C56DCC48-5531-4450-B3FF-382385A9E6DF.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Prepared link and enabled Download before physical Cancel_0_19FB0951-CBB3-45B7-8E69-FD658879667E.png",
+        "timestamp" : 1798709911.655
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "5B714EF6-F7D7-4D27-BB9E-84AF342E1F5F.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Actual prepared Add Downloads address before keyboard dismissal_0_10F298A1-2B83-4FE5-8479-37735A51CC8F.png",
+        "timestamp" : 1798709895.011
+      }
+    ],
+    "testIdentifier" : "ComprehensiveTransferDownloadUITests/testCancellingPreparedAddLinksCreatesNoDownloadAndReopeningStartsClean()",
+    "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/ComprehensiveTransferDownloadUITests/testCancellingPreparedAddLinksCreatesNoDownloadAndReopeningStartsClean"
+  }
+]

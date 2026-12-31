@@ -1,0 +1,1 @@
+Scrolled Song.wav with a physical drag, opened and closed it at its clear location, then independently locked using (1165.0, 50.25).

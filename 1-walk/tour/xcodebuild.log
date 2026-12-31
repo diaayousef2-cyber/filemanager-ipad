@@ -1,0 +1,1440 @@
+Command line invocation:
+    /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/xcodebuild test-without-building -xctestrun build/TestDerivedData/Build/Products/FileManager_iphonesimulator27.1-arm64.xctestrun -destination "platform=iOS Simulator,id=AFB5081C-5C5C-4641-9D87-655A12D168E5" -resultBundlePath build/Tour.xcresult -parallel-testing-enabled NO -collect-test-diagnostics never -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 600 "-only-testing:FileManagerUITests/CornerClearanceUITests/testPrivateViewersBesideADockedFilm"
+
+Writing result bundle at path:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+2026-12-31 09:22:50.175 xcodebuild[8022:630258] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:23:05.631483+0000 FileManagerUITests-Runner[8988:632352] [Default] Running tests...
+2026-12-31 09:23:05.778625+0000 FileManagerUITests-Runner[8988:632352] [UIKit App Config] Update the Info.plist: Launch screens will soon be required.
+    t =      nans Interface orientation changed to Portrait
+Test Suite 'Selected tests' started at 2026-12-31 09:23:16.372.
+Test Suite 'FileManagerUITests.xctest' started at 2026-12-31 09:23:16.373.
+Test Suite 'CornerClearanceUITests' started at 2026-12-31 09:23:16.374.
+Test Case '-[FileManagerUITests.CornerClearanceUITests testPrivateViewersBesideADockedFilm]' started.
+    t =     0.01s Start Test at 2026-12-31 09:23:16.388
+    t =     0.14s Set Up
+    t =     0.20s Setting appearance mode to Light
+    t =     0.38s     Wait for com.apple.springboard to idle
+    t =     0.40s Setting device orientation to Landscape Left
+    t =     0.42s     Device orientation changed to Landscape Left
+    t =     0.50s     Interface orientation changed to Landscape Right
+    t =     0.63s     Wait for com.apple.springboard to idle
+    t =     0.64s Open local.personal.filemanager
+    t =     0.64s     Launch local.personal.filemanager
+2026-12-31 09:23:17.884 xcodebuild[8022:630258] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+2026-12-31 09:23:17.884 xcodebuild[8022:630258] [MT] IDELaunchParametersSnapshot: no debugger version
+objc[8988]: Class UIAccessibilityLoaderWebShared is implemented in both /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebKit.axbundle/WebKit (0x102f6c398) and /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebCore.axbundle/WebCore (0x105ee8310). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+2026-12-31 09:23:18.071 xcodebuild[8022:630258] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+    t =    19.14s         Setting up automation session
+    t =    26.25s         Wait for local.personal.filemanager to idle
+    t =    32.32s Waiting 60.0s for "item.Projects" Any to exist
+    t =    33.45s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Projects" Any`
+    t =    33.45s         Checking existence of `"item.Projects" Any`
+    t =    38.00s Waiting 15.0s for "item.Projects" Any to exist
+    t =    39.05s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Projects" Any`
+    t =    39.05s         Checking existence of `"item.Projects" Any`
+    t =    39.48s Tap "item.Projects" Any
+    t =    39.48s     Wait for local.personal.filemanager to idle
+    t =    39.49s     Find the "item.Projects" Any
+    t =    39.82s     Check for interrupting elements affecting "item.Projects" Cell
+    t =    40.22s         Wait for com.apple.springboard to idle
+    t =    40.41s     Synthesize event
+    t =    40.47s         Scroll element to visible
+    t =    40.48s                 Retrying failed scroll-to-visible with containing cell Cell, {{611.0, 239.5}, {186.5, 235.0}}, identifier: 'item.Projects'
+    t =    40.48s         Find the "item.Projects" Cell
+    t =    40.93s         Computed hit point {-1, -1} after scrolling to visible
+    t =    41.30s     Wait for local.personal.filemanager to idle
+    t =    42.33s Waiting 15.0s for "Parent folder" Any to exist
+    t =    43.38s     Checking `Expect predicate `existsNoRetry == 1` for object "Parent folder" Any`
+    t =    43.38s         Checking existence of `"Parent folder" Any`
+    t =    43.75s Tap "Parent folder" Any
+    t =    43.75s     Wait for local.personal.filemanager to idle
+    t =    43.76s     Find the "Parent folder" Any
+    t =    44.10s     Check for interrupting elements affecting "Parent folder" Button
+    t =    44.35s         Wait for com.apple.springboard to idle
+    t =    44.45s     Synthesize event
+    t =    44.49s         Scroll element to visible
+    t =    44.50s         Find the "Parent folder" Button
+    t =    44.82s         Computed hit point {-1, -1} after scrolling to visible
+    t =    45.14s     Wait for local.personal.filemanager to idle
+    t =    46.68s Waiting 15.0s for "item.Pictures" Any to exist
+    t =    47.71s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Pictures" Any`
+    t =    47.72s         Checking existence of `"item.Pictures" Any`
+    t =    48.06s Tap "item.Pictures" Any
+    t =    48.06s     Wait for local.personal.filemanager to idle
+    t =    48.06s     Find the "item.Pictures" Any
+    t =    48.65s     Check for interrupting elements affecting "item.Pictures" Cell
+    t =    48.86s         Wait for com.apple.springboard to idle
+    t =    49.01s     Synthesize event
+    t =    49.06s         Scroll element to visible
+    t =    49.06s                 Retrying failed scroll-to-visible with containing cell Cell, {{412.5, 239.5}, {186.5, 235.0}}, identifier: 'item.Pictures'
+    t =    49.06s         Find the "item.Pictures" Cell
+    t =    49.99s         Computed hit point {-1, -1} after scrolling to visible
+    t =    50.47s     Wait for local.personal.filemanager to idle
+    t =    51.41s Waiting 15.0s for "Parent folder" Any to exist
+    t =    52.45s     Checking `Expect predicate `existsNoRetry == 1` for object "Parent folder" Any`
+    t =    52.45s         Checking existence of `"Parent folder" Any`
+    t =    53.73s Tap "Parent folder" Any
+    t =    53.73s     Wait for local.personal.filemanager to idle
+    t =    53.74s     Find the "Parent folder" Any
+    t =    55.44s     Check for interrupting elements affecting "Parent folder" Button
+    t =    55.90s         Wait for com.apple.springboard to idle
+    t =    56.16s     Synthesize event
+    t =    56.20s         Scroll element to visible
+    t =    56.21s         Find the "Parent folder" Button
+    t =    57.87s         Computed hit point {-1, -1} after scrolling to visible
+    t =    59.19s     Wait for local.personal.filemanager to idle
+    t =    60.24s Waiting 15.0s for "item.Documents" Any to exist
+    t =    61.28s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Documents" Any`
+    t =    61.28s         Checking existence of `"item.Documents" Any`
+    t =    63.80s Tap "item.Documents" Any
+    t =    63.80s     Wait for local.personal.filemanager to idle
+    t =    63.85s     Find the "item.Documents" Any
+    t =    65.63s     Check for interrupting elements affecting "item.Documents" Cell
+    t =    65.93s         Wait for com.apple.springboard to idle
+    t =    66.03s     Synthesize event
+    t =    66.10s         Scroll element to visible
+    t =    66.10s                 Retrying failed scroll-to-visible with containing cell Cell, {{16.0, 239.5}, {186.5, 235.0}}, identifier: 'item.Documents'
+    t =    66.10s         Find the "item.Documents" Cell
+    t =    67.62s         Computed hit point {-1, -1} after scrolling to visible
+    t =    68.15s     Wait for local.personal.filemanager to idle
+    t =    69.81s Waiting 15.0s for "Parent folder" Any to exist
+    t =    70.85s     Checking `Expect predicate `existsNoRetry == 1` for object "Parent folder" Any`
+    t =    70.85s         Checking existence of `"Parent folder" Any`
+    t =    71.19s Tap "Parent folder" Any
+    t =    71.19s     Wait for local.personal.filemanager to idle
+    t =    71.21s     Find the "Parent folder" Any
+    t =    71.53s     Check for interrupting elements affecting "Parent folder" Button
+    t =    71.88s         Wait for com.apple.springboard to idle
+    t =    71.97s     Synthesize event
+    t =    72.02s         Scroll element to visible
+    t =    72.02s         Find the "Parent folder" Button
+    t =    72.48s         Computed hit point {-1, -1} after scrolling to visible
+    t =    72.83s     Wait for local.personal.filemanager to idle
+    t =    74.00s Waiting 15.0s for "item.Projects" Any to exist
+    t =    75.05s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Projects" Any`
+    t =    75.05s         Checking existence of `"item.Projects" Any`
+    t =    75.64s Tap "item.Projects" Any
+    t =    75.64s     Wait for local.personal.filemanager to idle
+    t =    75.64s     Find the "item.Projects" Any
+    t =    76.12s     Check for interrupting elements affecting "item.Projects" Cell
+    t =    76.37s         Wait for com.apple.springboard to idle
+    t =    76.51s     Synthesize event
+    t =    76.55s         Scroll element to visible
+    t =    76.55s                 Retrying failed scroll-to-visible with containing cell Cell, {{611.0, 239.5}, {186.5, 235.0}}, identifier: 'item.Projects'
+    t =    76.55s         Find the "item.Projects" Cell
+    t =    76.96s         Computed hit point {-1, -1} after scrolling to visible
+    t =    77.33s     Wait for local.personal.filemanager to idle
+    t =    79.19s Waiting 15.0s for "Parent folder" Any to exist
+    t =    80.21s     Checking `Expect predicate `existsNoRetry == 1` for object "Parent folder" Any`
+    t =    80.21s         Checking existence of `"Parent folder" Any`
+    t =    80.53s Tap "Parent folder" Any
+    t =    80.53s     Wait for local.personal.filemanager to idle
+    t =    80.54s     Find the "Parent folder" Any
+    t =    80.82s     Check for interrupting elements affecting "Parent folder" Button
+    t =    81.21s         Wait for com.apple.springboard to idle
+    t =    81.33s     Synthesize event
+    t =    81.38s         Scroll element to visible
+    t =    81.39s         Find the "Parent folder" Button
+    t =    81.89s         Computed hit point {-1, -1} after scrolling to visible
+    t =    82.25s     Wait for local.personal.filemanager to idle
+    t =    83.21s Waiting 15.0s for "item.Downloads" Any to exist
+    t =    84.25s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Downloads" Any`
+    t =    84.25s         Checking existence of `"item.Downloads" Any`
+    t =    84.76s Tap "item.Downloads" Any
+    t =    84.76s     Wait for local.personal.filemanager to idle
+    t =    84.77s     Find the "item.Downloads" Any
+    t =    85.20s     Check for interrupting elements affecting "item.Downloads" Cell
+    t =    85.46s         Wait for com.apple.springboard to idle
+    t =    85.57s     Synthesize event
+    t =    85.62s         Scroll element to visible
+    t =    85.62s                 Retrying failed scroll-to-visible with containing cell Cell, {{214.5, 239.5}, {186.5, 235.0}}, identifier: 'item.Downloads'
+    t =    85.62s         Find the "item.Downloads" Cell
+    t =    86.04s         Computed hit point {-1, -1} after scrolling to visible
+    t =    86.39s     Wait for local.personal.filemanager to idle
+    t =    89.10s Tap "passcode.key.2" Button
+    t =    89.10s     Wait for local.personal.filemanager to idle
+    t =    89.11s     Find the "passcode.key.2" Button
+    t =    89.41s     Check for interrupting elements affecting "passcode.key.2" Button
+    t =    89.80s         Wait for com.apple.springboard to idle
+    t =    89.85s     Found 1 interrupting element:
+    t =    89.85s         Find the "passcode.dots" Alert
+    t =    90.05s "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =    90.05s     Invoking UI interruption monitors for "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =    90.05s         Find the "passcode.dots" Alert
+    t =    90.21s         Checking existence of `Button (Elements matching predicate 'userTestingAttributes CONTAINS "cancel-button"')`
+    t =    90.54s         Get all elements bound by accessibility element for: Elements matching predicate 'userTestingAttributes CONTAINS "default-button"'
+    t =    90.82s         Checking existence of `Button (Elements matching predicate 'label CONTAINS[d] "Don’t" OR label CONTAINS "Cancel"')`
+    t =    91.01s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =    91.38s         Find: Descendants matching type Alert
+    t =    91.38s         Find: Identity Binding
+    t =    91.51s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =    91.85s         Find: Descendants matching type Alert
+    t =    91.85s         Find: Identity Binding
+    t =    91.86s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =    92.22s         Find: Descendants matching type Alert
+    t =    92.23s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =    92.71s Default interruption handler not attempting to dismiss alert: unable to find any qualified button in Attributes: Alert, 0x10f31db80, {{534.5, 305.2}, {141.0, 10.7}}, identifier: 'passcode.dots', label: 'No digits entered'
+Element subtree:
+ →Alert, 0x10f31db80, {{534.5, 305.2}, {141.0, 10.7}}, identifier: 'passcode.dots', label: 'No digits entered'
+Path to element:
+ →Application, 0x10338da40, pid: 10624, label: 'File Manager'
+  ↳Window (Main), 0x10338d2c0, {{0.0, 0.0}, {1210.0, 834.0}}
+   ↳Other, 0x10338e580, {{0.0, 0.0}, {1210.0, 834.0}}
+    ↳Other, 0x10338f200, {{0.0, 0.0}, {1210.0, 834.0}}
+     ↳Other, 0x10338e440, {{0.0, 0.0}, {1210.0, 834.0}}
+      ↳Other, 0x10338dcc0, {{0.0, 0.0}, {1210.0, 834.0}}
+       ↳Alert, 0x10f31db80, {{534.5, 305.2}, {141.0, 10.7}}, identifier: 'passcode.dots', label: 'No digits entered'
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  Output: {
+    Application, 0x10f368500, pid: 10624, label: 'File Manager'
+  }
+  ↪︎Find: Descendants matching type Alert
+    Output: {
+      Alert, 0x10f35d040, {{0.0, 0.0}, {1210.0, 834.0}}
+      Alert, 0x10f35d180, {{512.3, 18.0}, {185.4, 185.4}}
+      Alert, 0x10f35e080, {{534.5, 305.2}, {141.0, 10.7}}, identifier: 'passcode.dots', label: 'No digits entered'
+      Alert, 0x10f35ee40, {{481.4, 592.9}, {69.5, 69.5}}
+    }
+    ↪︎Find: Identity Binding
+      Output: {
+        Alert, 0x10f34f980, {{534.5, 305.2}, {141.0, 10.7}}, identifier: 'passcode.dots', label: 'No digits entered'
+      }
+.
+    t =    92.71s         Find the "passcode.dots" Alert
+    t =    92.93s         Find the "passcode.dots" Alert
+    t =    93.10s No monitors handled UI interruption, checking to see if element still exists...
+    t =    93.13s             Checking existence of `"passcode.dots" Alert`
+    t =    93.37s Did not handle the interruption, but will attempt to continue…
+    t =    93.37s     Synthesize event
+    t =    93.74s     Wait for local.personal.filemanager to idle
+    t =    94.49s Tap "passcode.key.4" Button
+    t =    94.49s     Wait for local.personal.filemanager to idle
+    t =    94.50s     Find the "passcode.key.4" Button
+    t =    94.83s     Check for interrupting elements affecting "passcode.key.4" Button
+    t =    95.18s         Wait for com.apple.springboard to idle
+    t =    95.23s     Found 1 interrupting element:
+    t =    95.23s         Find the "passcode.dots" Alert
+    t =    95.40s "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =    95.40s     Invoking UI interruption monitors for "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =    95.40s         Find the "passcode.dots" Alert
+    t =    95.59s         Checking existence of `Button (Elements matching predicate 'userTestingAttributes CONTAINS "cancel-button"')`
+    t =    95.87s         Get all elements bound by accessibility element for: Elements matching predicate 'userTestingAttributes CONTAINS "default-button"'
+    t =    96.14s         Checking existence of `Button (Elements matching predicate 'label CONTAINS[d] "Don’t" OR label CONTAINS "Cancel"')`
+    t =    96.30s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =    96.59s         Find: Descendants matching type Alert
+    t =    96.59s         Find: Identity Binding
+    t =    96.69s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =    97.10s         Find: Descendants matching type Alert
+    t =    97.11s         Find: Identity Binding
+    t =    97.11s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =    97.40s         Find: Descendants matching type Alert
+    t =    97.40s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =    97.74s Default interruption handler not attempting to dismiss alert: unable to find any qualified button in Attributes: Alert, 0x10f31db80, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '1 digit entered'
+Element subtree:
+ →Alert, 0x10f31db80, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '1 digit entered'
+Path to element:
+ →Application, 0x10338e800, pid: 10624, label: 'File Manager'
+  ↳Window (Main), 0x10338e080, {{0.0, 0.0}, {1210.0, 834.0}}
+   ↳Other, 0x10338cb40, {{0.0, 0.0}, {1210.0, 834.0}}
+    ↳Other, 0x10338cc80, {{0.0, 0.0}, {1210.0, 834.0}}
+     ↳Other, 0x10338cf00, {{0.0, 0.0}, {1210.0, 834.0}}
+      ↳Other, 0x10338d040, {{0.0, 0.0}, {1210.0, 834.0}}
+       ↳Alert, 0x10f31db80, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '1 digit entered'
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  Output: {
+    Application, 0x10f3688c0, pid: 10624, label: 'File Manager'
+  }
+  ↪︎Find: Descendants matching type Alert
+    Output: {
+      Alert, 0x10f35d2c0, {{0.0, 0.0}, {1210.0, 834.0}}
+      Alert, 0x10f35d400, {{512.3, 18.0}, {185.4, 185.4}}
+      Alert, 0x10f35e300, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '1 digit entered'
+      Alert, 0x10f35f0c0, {{481.4, 592.9}, {69.5, 69.5}}
+    }
+    ↪︎Find: Identity Binding
+      Output: {
+        Alert, 0x10338cdc0, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '1 digit entered'
+      }
+.
+    t =    97.74s         Find the "passcode.dots" Alert
+    t =    97.86s         Find the "passcode.dots" Alert
+    t =    97.98s No monitors handled UI interruption, checking to see if element still exists...
+    t =    97.99s             Checking existence of `"passcode.dots" Alert`
+    t =    98.12s Did not handle the interruption, but will attempt to continue…
+    t =    98.12s     Synthesize event
+    t =    98.44s     Wait for local.personal.filemanager to idle
+    t =    99.17s Tap "passcode.key.6" Button
+    t =    99.17s     Wait for local.personal.filemanager to idle
+    t =    99.18s     Find the "passcode.key.6" Button
+    t =    99.57s     Check for interrupting elements affecting "passcode.key.6" Button
+    t =    99.91s         Wait for com.apple.springboard to idle
+    t =    99.93s     Found 1 interrupting element:
+    t =    99.93s         Find the "passcode.dots" Alert
+    t =   100.08s "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   100.08s     Invoking UI interruption monitors for "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   100.08s         Find the "passcode.dots" Alert
+    t =   100.20s         Checking existence of `Button (Elements matching predicate 'userTestingAttributes CONTAINS "cancel-button"')`
+    t =   100.50s         Get all elements bound by accessibility element for: Elements matching predicate 'userTestingAttributes CONTAINS "default-button"'
+    t =   100.77s         Checking existence of `Button (Elements matching predicate 'label CONTAINS[d] "Don’t" OR label CONTAINS "Cancel"')`
+    t =   100.91s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   101.20s         Find: Descendants matching type Alert
+    t =   101.20s         Find: Identity Binding
+    t =   101.28s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   101.60s         Find: Descendants matching type Alert
+    t =   101.60s         Find: Identity Binding
+    t =   101.61s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   101.90s         Find: Descendants matching type Alert
+    t =   101.91s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   102.19s Default interruption handler not attempting to dismiss alert: unable to find any qualified button in Attributes: Alert, 0x10f31db80, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '2 digits entered'
+Element subtree:
+ →Alert, 0x10f31db80, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '2 digits entered'
+Path to element:
+ →Application, 0x10338e080, pid: 10624, label: 'File Manager'
+  ↳Window (Main), 0x10338db80, {{0.0, 0.0}, {1210.0, 834.0}}
+   ↳Other, 0x10338e300, {{0.0, 0.0}, {1210.0, 834.0}}
+    ↳Other, 0x10338cdc0, {{0.0, 0.0}, {1210.0, 834.0}}
+     ↳Other, 0x10338f340, {{0.0, 0.0}, {1210.0, 834.0}}
+      ↳Other, 0x10338d680, {{0.0, 0.0}, {1210.0, 834.0}}
+       ↳Alert, 0x10f31db80, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '2 digits entered'
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  Output: {
+    Application, 0x10f368500, pid: 10624, label: 'File Manager'
+  }
+  ↪︎Find: Descendants matching type Alert
+    Output: {
+      Alert, 0x10f35d040, {{0.0, 0.0}, {1210.0, 834.0}}
+      Alert, 0x10f35d180, {{512.3, 18.0}, {185.4, 185.4}}
+      Alert, 0x10f35e080, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '2 digits entered'
+      Alert, 0x10f35ee40, {{481.4, 592.9}, {69.5, 69.5}}
+    }
+    ↪︎Find: Identity Binding
+      Output: {
+        Alert, 0x10f34f980, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '2 digits entered'
+      }
+.
+    t =   102.19s         Find the "passcode.dots" Alert
+    t =   102.32s         Find the "passcode.dots" Alert
+    t =   102.45s No monitors handled UI interruption, checking to see if element still exists...
+    t =   102.46s             Checking existence of `"passcode.dots" Alert`
+    t =   102.58s Did not handle the interruption, but will attempt to continue…
+    t =   102.58s     Synthesize event
+    t =   102.92s     Wait for local.personal.filemanager to idle
+    t =   103.65s Tap "passcode.key.8" Button
+    t =   103.65s     Wait for local.personal.filemanager to idle
+    t =   103.67s     Find the "passcode.key.8" Button
+    t =   103.93s     Check for interrupting elements affecting "passcode.key.8" Button
+    t =   104.15s         Wait for com.apple.springboard to idle
+    t =   104.18s     Found 1 interrupting element:
+    t =   104.18s         Find the "passcode.dots" Alert
+    t =   104.35s "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   104.35s     Invoking UI interruption monitors for "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   104.35s         Find the "passcode.dots" Alert
+    t =   104.54s         Checking existence of `Button (Elements matching predicate 'userTestingAttributes CONTAINS "cancel-button"')`
+    t =   104.87s         Get all elements bound by accessibility element for: Elements matching predicate 'userTestingAttributes CONTAINS "default-button"'
+    t =   105.15s         Checking existence of `Button (Elements matching predicate 'label CONTAINS[d] "Don’t" OR label CONTAINS "Cancel"')`
+    t =   105.30s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   105.64s         Find: Descendants matching type Alert
+    t =   105.64s         Find: Identity Binding
+    t =   105.72s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   105.93s         Find: Descendants matching type Alert
+    t =   105.93s         Find: Identity Binding
+    t =   105.93s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   106.16s         Find: Descendants matching type Alert
+    t =   106.17s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   106.50s Default interruption handler not attempting to dismiss alert: unable to find any qualified button in Attributes: Alert, 0x10f31db80, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '3 digits entered'
+Element subtree:
+ →Alert, 0x10f31db80, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '3 digits entered'
+Path to element:
+ →Application, 0x10338db80, pid: 10624, label: 'File Manager'
+  ↳Window (Main), 0x10338e800, {{0.0, 0.0}, {1210.0, 834.0}}
+   ↳Other, 0x10338c640, {{0.0, 0.0}, {1210.0, 834.0}}
+    ↳Other, 0x10338d7c0, {{0.0, 0.0}, {1210.0, 834.0}}
+     ↳Other, 0x10338cb40, {{0.0, 0.0}, {1210.0, 834.0}}
+      ↳Other, 0x10338cc80, {{0.0, 0.0}, {1210.0, 834.0}}
+       ↳Alert, 0x10f31db80, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '3 digits entered'
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  Output: {
+    Application, 0x10f3688c0, pid: 10624, label: 'File Manager'
+  }
+  ↪︎Find: Descendants matching type Alert
+    Output: {
+      Alert, 0x10f35d2c0, {{0.0, 0.0}, {1210.0, 834.0}}
+      Alert, 0x10f35d400, {{512.3, 18.0}, {185.4, 185.4}}
+      Alert, 0x10f35e300, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '3 digits entered'
+      Alert, 0x10f35f0c0, {{481.4, 592.9}, {69.5, 69.5}}
+    }
+    ↪︎Find: Identity Binding
+      Output: {
+        Alert, 0x10338cf00, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '3 digits entered'
+      }
+.
+    t =   106.51s         Find the "passcode.dots" Alert
+    t =   106.64s         Find the "passcode.dots" Alert
+    t =   106.83s No monitors handled UI interruption, checking to see if element still exists...
+    t =   106.86s             Checking existence of `"passcode.dots" Alert`
+    t =   107.01s Did not handle the interruption, but will attempt to continue…
+    t =   107.01s     Synthesize event
+    t =   107.35s     Wait for local.personal.filemanager to idle
+    t =   108.08s Tap "passcode.key.1" Button
+    t =   108.08s     Wait for local.personal.filemanager to idle
+    t =   108.09s     Find the "passcode.key.1" Button
+    t =   108.33s     Check for interrupting elements affecting "passcode.key.1" Button
+    t =   108.66s         Wait for com.apple.springboard to idle
+    t =   108.70s     Found 1 interrupting element:
+    t =   108.70s         Find the "passcode.dots" Alert
+    t =   108.90s "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   108.90s     Invoking UI interruption monitors for "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   108.90s         Find the "passcode.dots" Alert
+    t =   109.06s         Checking existence of `Button (Elements matching predicate 'userTestingAttributes CONTAINS "cancel-button"')`
+    t =   109.33s         Get all elements bound by accessibility element for: Elements matching predicate 'userTestingAttributes CONTAINS "default-button"'
+    t =   109.60s         Checking existence of `Button (Elements matching predicate 'label CONTAINS[d] "Don’t" OR label CONTAINS "Cancel"')`
+    t =   109.75s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   110.04s         Find: Descendants matching type Alert
+    t =   110.04s         Find: Identity Binding
+    t =   110.13s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   110.45s         Find: Descendants matching type Alert
+    t =   110.45s         Find: Identity Binding
+    t =   110.45s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   110.80s         Find: Descendants matching type Alert
+    t =   110.81s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   111.20s Default interruption handler not attempting to dismiss alert: unable to find any qualified button in Attributes: Alert, 0x10f31db80, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '4 digits entered'
+Element subtree:
+ →Alert, 0x10f31db80, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '4 digits entered'
+Path to element:
+ →Application, 0x10338e800, pid: 10624, label: 'File Manager'
+  ↳Window (Main), 0x10338cdc0, {{0.0, 0.0}, {1210.0, 834.0}}
+   ↳Other, 0x10338e300, {{0.0, 0.0}, {1210.0, 834.0}}
+    ↳Other, 0x10338cf00, {{0.0, 0.0}, {1210.0, 834.0}}
+     ↳Other, 0x10338ebc0, {{0.0, 0.0}, {1210.0, 834.0}}
+      ↳Other, 0x10338e080, {{0.0, 0.0}, {1210.0, 834.0}}
+       ↳Alert, 0x10f31db80, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '4 digits entered'
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  Output: {
+    Application, 0x10f368500, pid: 10624, label: 'File Manager'
+  }
+  ↪︎Find: Descendants matching type Alert
+    Output: {
+      Alert, 0x10f35d040, {{0.0, 0.0}, {1210.0, 834.0}}
+      Alert, 0x10f35d180, {{512.3, 18.0}, {185.4, 185.4}}
+      Alert, 0x10f35e080, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '4 digits entered'
+      Alert, 0x10f35ee40, {{481.4, 592.9}, {69.5, 69.5}}
+    }
+    ↪︎Find: Identity Binding
+      Output: {
+        Alert, 0x10f34f980, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '4 digits entered'
+      }
+.
+    t =   111.20s         Find the "passcode.dots" Alert
+    t =   111.39s         Find the "passcode.dots" Alert
+    t =   111.55s No monitors handled UI interruption, checking to see if element still exists...
+    t =   111.56s             Checking existence of `"passcode.dots" Alert`
+    t =   111.67s Did not handle the interruption, but will attempt to continue…
+    t =   111.67s     Synthesize event
+    t =   112.00s     Wait for local.personal.filemanager to idle
+    t =   112.73s Tap "passcode.key.3" Button
+    t =   112.73s     Wait for local.personal.filemanager to idle
+    t =   112.74s     Find the "passcode.key.3" Button
+    t =   113.06s     Check for interrupting elements affecting "passcode.key.3" Button
+    t =   113.36s         Wait for com.apple.springboard to idle
+    t =   113.41s     Found 1 interrupting element:
+    t =   113.41s         Find the "passcode.dots" Alert
+    t =   113.61s "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   113.61s     Invoking UI interruption monitors for "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   113.62s         Find the "passcode.dots" Alert
+    t =   113.79s         Checking existence of `Button (Elements matching predicate 'userTestingAttributes CONTAINS "cancel-button"')`
+    t =   114.16s         Get all elements bound by accessibility element for: Elements matching predicate 'userTestingAttributes CONTAINS "default-button"'
+    t =   114.55s         Checking existence of `Button (Elements matching predicate 'label CONTAINS[d] "Don’t" OR label CONTAINS "Cancel"')`
+    t =   114.78s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   115.89s         Find: Descendants matching type Alert
+    t =   115.89s         Find: Identity Binding
+    t =   115.96s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   116.31s         Find: Descendants matching type Alert
+    t =   116.31s         Find: Identity Binding
+    t =   116.32s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   116.65s         Find: Descendants matching type Alert
+    t =   116.65s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   117.00s Default interruption handler not attempting to dismiss alert: unable to find any qualified button in Attributes: Alert, 0x10f31db80, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '5 digits entered'
+Element subtree:
+ →Alert, 0x10f31db80, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '5 digits entered'
+Path to element:
+ →Application, 0x10338cdc0, pid: 10624, label: 'File Manager'
+  ↳Window (Main), 0x10338db80, {{0.0, 0.0}, {1210.0, 834.0}}
+   ↳Other, 0x10338d040, {{0.0, 0.0}, {1210.0, 834.0}}
+    ↳Other, 0x10338d680, {{0.0, 0.0}, {1210.0, 834.0}}
+     ↳Other, 0x10338c640, {{0.0, 0.0}, {1210.0, 834.0}}
+      ↳Other, 0x10338d7c0, {{0.0, 0.0}, {1210.0, 834.0}}
+       ↳Alert, 0x10f31db80, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '5 digits entered'
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  Output: {
+    Application, 0x10f368500, pid: 10624, label: 'File Manager'
+  }
+  ↪︎Find: Descendants matching type Alert
+    Output: {
+      Alert, 0x10f35d040, {{0.0, 0.0}, {1210.0, 834.0}}
+      Alert, 0x10f35d180, {{512.3, 18.0}, {185.4, 185.4}}
+      Alert, 0x10f35e080, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '5 digits entered'
+      Alert, 0x10f35ee40, {{481.4, 592.9}, {69.5, 69.5}}
+    }
+    ↪︎Find: Identity Binding
+      Output: {
+        Alert, 0x10f34f980, {{533.6, 304.3}, {141.9, 12.6}}, identifier: 'passcode.dots', label: '5 digits entered'
+      }
+.
+    t =   117.00s         Find the "passcode.dots" Alert
+    t =   117.17s         Find the "passcode.dots" Alert
+    t =   117.31s No monitors handled UI interruption, checking to see if element still exists...
+    t =   117.32s             Checking existence of `"passcode.dots" Alert`
+    t =   117.52s Did not handle the interruption, but will attempt to continue…
+    t =   117.52s     Synthesize event
+    t =   117.84s     Wait for local.personal.filemanager to idle
+    t =   118.73s Waiting 5.0s for "Enter It Again" StaticText to exist
+    t =   119.78s     Checking `Expect predicate `existsNoRetry == 1` for object "Enter It Again" StaticText`
+    t =   119.78s         Checking existence of `"Enter It Again" StaticText`
+    t =   120.02s Tap "passcode.key.2" Button
+    t =   120.02s     Wait for local.personal.filemanager to idle
+    t =   120.03s     Find the "passcode.key.2" Button
+    t =   120.27s     Check for interrupting elements affecting "passcode.key.2" Button
+    t =   120.71s         Wait for com.apple.springboard to idle
+    t =   120.76s     Found 1 interrupting element:
+    t =   120.76s         Find the "passcode.dots" Alert
+    t =   121.03s "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   121.03s     Invoking UI interruption monitors for "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   121.03s         Find the "passcode.dots" Alert
+    t =   121.25s         Checking existence of `Button (Elements matching predicate 'userTestingAttributes CONTAINS "cancel-button"')`
+    t =   121.61s         Get all elements bound by accessibility element for: Elements matching predicate 'userTestingAttributes CONTAINS "default-button"'
+    t =   121.95s         Checking existence of `Button (Elements matching predicate 'label CONTAINS[d] "Don’t" OR label CONTAINS "Cancel"')`
+    t =   122.14s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   122.52s         Find: Descendants matching type Alert
+    t =   122.52s         Find: Identity Binding
+    t =   122.62s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   122.99s         Find: Descendants matching type Alert
+    t =   122.99s         Find: Identity Binding
+    t =   122.99s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   123.38s         Find: Descendants matching type Alert
+    t =   123.38s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   123.88s Default interruption handler not attempting to dismiss alert: unable to find any qualified button in Attributes: Alert, 0x10f31db80, {{532.0, 272.5}, {146.1, 11.0}}, identifier: 'passcode.dots', label: 'No digits entered'
+Element subtree:
+ →Alert, 0x10f31db80, {{532.0, 272.5}, {146.1, 11.0}}, identifier: 'passcode.dots', label: 'No digits entered'
+Path to element:
+ →Application, 0x10338db80, pid: 10624, label: 'File Manager'
+  ↳Window (Main), 0x10338e800, {{0.0, 0.0}, {1210.0, 834.0}}
+   ↳Other, 0x10338f340, {{0.0, 0.0}, {1210.0, 834.0}}
+    ↳Other, 0x10338cb40, {{0.0, 0.0}, {1210.0, 834.0}}
+     ↳Other, 0x10338e300, {{0.0, 0.0}, {1210.0, 834.0}}
+      ↳Other, 0x10338cf00, {{0.0, 0.0}, {1210.0, 834.0}}
+       ↳Alert, 0x10f31db80, {{532.0, 272.5}, {146.1, 11.0}}, identifier: 'passcode.dots', label: 'No digits entered'
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  Output: {
+    Application, 0x10f368500, pid: 10624, label: 'File Manager'
+  }
+  ↪︎Find: Descendants matching type Alert
+    Output: {
+      Alert, 0x10f35d040, {{0.0, 0.0}, {1210.0, 834.0}}
+      Alert, 0x10f35de00, {{509.0, 51.5}, {192.0, 192.0}}
+      Alert, 0x10f35e080, {{532.0, 272.5}, {146.1, 11.0}}, identifier: 'passcode.dots', label: 'No digits entered'
+      Alert, 0x10f35ee40, {{477.0, 570.5}, {72.0, 72.0}}
+    }
+    ↪︎Find: Identity Binding
+      Output: {
+        Alert, 0x10f34f980, {{532.0, 272.5}, {146.1, 11.0}}, identifier: 'passcode.dots', label: 'No digits entered'
+      }
+.
+    t =   123.89s         Find the "passcode.dots" Alert
+    t =   124.03s         Find the "passcode.dots" Alert
+    t =   124.22s No monitors handled UI interruption, checking to see if element still exists...
+    t =   124.26s             Checking existence of `"passcode.dots" Alert`
+    t =   124.42s Did not handle the interruption, but will attempt to continue…
+    t =   124.42s     Synthesize event
+    t =   124.78s     Wait for local.personal.filemanager to idle
+    t =   125.50s Tap "passcode.key.4" Button
+    t =   125.50s     Wait for local.personal.filemanager to idle
+    t =   125.52s     Find the "passcode.key.4" Button
+    t =   126.13s     Check for interrupting elements affecting "passcode.key.4" Button
+    t =   126.64s         Wait for com.apple.springboard to idle
+    t =   126.69s     Found 1 interrupting element:
+    t =   126.69s         Find the "passcode.dots" Alert
+    t =   126.99s "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   126.99s     Invoking UI interruption monitors for "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   126.99s         Find the "passcode.dots" Alert
+    t =   127.25s         Checking existence of `Button (Elements matching predicate 'userTestingAttributes CONTAINS "cancel-button"')`
+    t =   127.68s         Get all elements bound by accessibility element for: Elements matching predicate 'userTestingAttributes CONTAINS "default-button"'
+    t =   128.07s         Checking existence of `Button (Elements matching predicate 'label CONTAINS[d] "Don’t" OR label CONTAINS "Cancel"')`
+    t =   128.35s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   128.64s         Find: Descendants matching type Alert
+    t =   128.64s         Find: Identity Binding
+    t =   128.78s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   129.14s         Find: Descendants matching type Alert
+    t =   129.14s         Find: Identity Binding
+    t =   129.15s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   129.52s         Find: Descendants matching type Alert
+    t =   129.53s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   130.32s Default interruption handler not attempting to dismiss alert: unable to find any qualified button in Attributes: Alert, 0x10f31db80, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '1 digit entered'
+Element subtree:
+ →Alert, 0x10f31db80, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '1 digit entered'
+Path to element:
+ →Application, 0x10338e800, pid: 10624, label: 'File Manager'
+  ↳Window (Main), 0x10338cdc0, {{0.0, 0.0}, {1210.0, 834.0}}
+   ↳Other, 0x10338cc80, {{0.0, 0.0}, {1210.0, 834.0}}
+    ↳Other, 0x10338ebc0, {{0.0, 0.0}, {1210.0, 834.0}}
+     ↳Other, 0x10338d040, {{0.0, 0.0}, {1210.0, 834.0}}
+      ↳Other, 0x10338d680, {{0.0, 0.0}, {1210.0, 834.0}}
+       ↳Alert, 0x10f31db80, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '1 digit entered'
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  Output: {
+    Application, 0x10f368140, pid: 10624, label: 'File Manager'
+  }
+  ↪︎Find: Descendants matching type Alert
+    Output: {
+      Alert, 0x10f35cdc0, {{0.0, 0.0}, {1210.0, 834.0}}
+      Alert, 0x10f35db80, {{509.0, 51.5}, {192.0, 192.0}}
+      Alert, 0x10f35de00, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '1 digit entered'
+      Alert, 0x10f35ebc0, {{477.0, 570.5}, {72.0, 72.0}}
+    }
+    ↪︎Find: Identity Binding
+      Output: {
+        Alert, 0x10f34f840, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '1 digit entered'
+      }
+.
+    t =   130.32s         Find the "passcode.dots" Alert
+    t =   130.59s         Find the "passcode.dots" Alert
+    t =   130.90s No monitors handled UI interruption, checking to see if element still exists...
+    t =   130.94s             Checking existence of `"passcode.dots" Alert`
+    t =   131.15s Did not handle the interruption, but will attempt to continue…
+    t =   131.15s     Synthesize event
+    t =   131.51s     Wait for local.personal.filemanager to idle
+    t =   132.25s Tap "passcode.key.6" Button
+    t =   132.25s     Wait for local.personal.filemanager to idle
+    t =   132.26s     Find the "passcode.key.6" Button
+    t =   132.90s     Check for interrupting elements affecting "passcode.key.6" Button
+    t =   133.61s         Wait for com.apple.springboard to idle
+    t =   133.65s     Found 1 interrupting element:
+    t =   133.65s         Find the "passcode.dots" Alert
+    t =   133.92s "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   133.92s     Invoking UI interruption monitors for "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   133.92s         Find the "passcode.dots" Alert
+    t =   134.22s         Checking existence of `Button (Elements matching predicate 'userTestingAttributes CONTAINS "cancel-button"')`
+    t =   134.57s         Get all elements bound by accessibility element for: Elements matching predicate 'userTestingAttributes CONTAINS "default-button"'
+    t =   134.93s         Checking existence of `Button (Elements matching predicate 'label CONTAINS[d] "Don’t" OR label CONTAINS "Cancel"')`
+    t =   135.19s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   135.49s         Find: Descendants matching type Alert
+    t =   135.49s         Find: Identity Binding
+    t =   135.84s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   136.15s         Find: Descendants matching type Alert
+    t =   136.15s         Find: Identity Binding
+    t =   136.15s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   136.39s         Find: Descendants matching type Alert
+    t =   136.39s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   136.78s Default interruption handler not attempting to dismiss alert: unable to find any qualified button in Attributes: Alert, 0x10f31db80, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '2 digits entered'
+Element subtree:
+ →Alert, 0x10f31db80, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '2 digits entered'
+Path to element:
+ →Application, 0x10338cdc0, pid: 10624, label: 'File Manager'
+  ↳Window (Main), 0x10338db80, {{0.0, 0.0}, {1210.0, 834.0}}
+   ↳Other, 0x10338e080, {{0.0, 0.0}, {1210.0, 834.0}}
+    ↳Other, 0x10338c640, {{0.0, 0.0}, {1210.0, 834.0}}
+     ↳Other, 0x10338f340, {{0.0, 0.0}, {1210.0, 834.0}}
+      ↳Other, 0x10338e300, {{0.0, 0.0}, {1210.0, 834.0}}
+       ↳Alert, 0x10f31db80, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '2 digits entered'
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  Output: {
+    Application, 0x10f368500, pid: 10624, label: 'File Manager'
+  }
+  ↪︎Find: Descendants matching type Alert
+    Output: {
+      Alert, 0x10f35d040, {{0.0, 0.0}, {1210.0, 834.0}}
+      Alert, 0x10f35de00, {{509.0, 51.5}, {192.0, 192.0}}
+      Alert, 0x10f35e080, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '2 digits entered'
+      Alert, 0x10f35ee40, {{477.0, 570.5}, {72.0, 72.0}}
+    }
+    ↪︎Find: Identity Binding
+      Output: {
+        Alert, 0x10f34f980, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '2 digits entered'
+      }
+.
+    t =   136.79s         Find the "passcode.dots" Alert
+    t =   137.01s         Find the "passcode.dots" Alert
+    t =   137.30s No monitors handled UI interruption, checking to see if element still exists...
+    t =   137.41s             Checking existence of `"passcode.dots" Alert`
+    t =   137.60s Did not handle the interruption, but will attempt to continue…
+    t =   137.60s     Synthesize event
+    t =   137.95s     Wait for local.personal.filemanager to idle
+    t =   138.71s Tap "passcode.key.8" Button
+    t =   138.71s     Wait for local.personal.filemanager to idle
+    t =   138.73s     Find the "passcode.key.8" Button
+    t =   139.41s     Check for interrupting elements affecting "passcode.key.8" Button
+    t =   139.90s         Wait for com.apple.springboard to idle
+    t =   139.95s     Found 1 interrupting element:
+    t =   139.95s         Find the "passcode.dots" Alert
+    t =   140.53s "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   140.54s     Invoking UI interruption monitors for "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   140.54s         Find the "passcode.dots" Alert
+    t =   140.87s         Checking existence of `Button (Elements matching predicate 'userTestingAttributes CONTAINS "cancel-button"')`
+    t =   141.21s         Get all elements bound by accessibility element for: Elements matching predicate 'userTestingAttributes CONTAINS "default-button"'
+    t =   141.61s         Checking existence of `Button (Elements matching predicate 'label CONTAINS[d] "Don’t" OR label CONTAINS "Cancel"')`
+    t =   141.84s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   142.18s         Find: Descendants matching type Alert
+    t =   142.18s         Find: Identity Binding
+    t =   142.39s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   142.63s         Find: Descendants matching type Alert
+    t =   142.63s         Find: Identity Binding
+    t =   142.63s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   142.96s         Find: Descendants matching type Alert
+    t =   142.96s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   143.30s Default interruption handler not attempting to dismiss alert: unable to find any qualified button in Attributes: Alert, 0x10f31db80, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '3 digits entered'
+Element subtree:
+ →Alert, 0x10f31db80, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '3 digits entered'
+Path to element:
+ →Application, 0x10338db80, pid: 10624, label: 'File Manager'
+  ↳Window (Main), 0x10338e800, {{0.0, 0.0}, {1210.0, 834.0}}
+   ↳Other, 0x10338d7c0, {{0.0, 0.0}, {1210.0, 834.0}}
+    ↳Other, 0x10338cb40, {{0.0, 0.0}, {1210.0, 834.0}}
+     ↳Other, 0x10338cc80, {{0.0, 0.0}, {1210.0, 834.0}}
+      ↳Other, 0x10338ebc0, {{0.0, 0.0}, {1210.0, 834.0}}
+       ↳Alert, 0x10f31db80, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '3 digits entered'
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  Output: {
+    Application, 0x10f368140, pid: 10624, label: 'File Manager'
+  }
+  ↪︎Find: Descendants matching type Alert
+    Output: {
+      Alert, 0x10f35cdc0, {{0.0, 0.0}, {1210.0, 834.0}}
+      Alert, 0x10f35db80, {{509.0, 51.5}, {192.0, 192.0}}
+      Alert, 0x10f35de00, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '3 digits entered'
+      Alert, 0x10f35ebc0, {{477.0, 570.5}, {72.0, 72.0}}
+    }
+    ↪︎Find: Identity Binding
+      Output: {
+        Alert, 0x10f34f840, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '3 digits entered'
+      }
+.
+    t =   143.30s         Find the "passcode.dots" Alert
+    t =   143.47s         Find the "passcode.dots" Alert
+    t =   143.63s No monitors handled UI interruption, checking to see if element still exists...
+    t =   143.65s             Checking existence of `"passcode.dots" Alert`
+    t =   143.83s Did not handle the interruption, but will attempt to continue…
+    t =   143.83s     Synthesize event
+    t =   144.18s     Wait for local.personal.filemanager to idle
+    t =   144.96s Tap "passcode.key.1" Button
+    t =   144.96s     Wait for local.personal.filemanager to idle
+    t =   144.97s     Find the "passcode.key.1" Button
+    t =   145.38s     Check for interrupting elements affecting "passcode.key.1" Button
+    t =   145.74s         Wait for com.apple.springboard to idle
+    t =   145.80s     Found 1 interrupting element:
+    t =   145.80s         Find the "passcode.dots" Alert
+    t =   146.01s "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   146.01s     Invoking UI interruption monitors for "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   146.01s         Find the "passcode.dots" Alert
+    t =   146.23s         Checking existence of `Button (Elements matching predicate 'userTestingAttributes CONTAINS "cancel-button"')`
+    t =   146.63s         Get all elements bound by accessibility element for: Elements matching predicate 'userTestingAttributes CONTAINS "default-button"'
+    t =   147.02s         Checking existence of `Button (Elements matching predicate 'label CONTAINS[d] "Don’t" OR label CONTAINS "Cancel"')`
+    t =   147.24s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   147.57s         Find: Descendants matching type Alert
+    t =   147.57s         Find: Identity Binding
+    t =   147.65s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   147.97s         Find: Descendants matching type Alert
+    t =   147.97s         Find: Identity Binding
+    t =   147.97s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   148.23s         Find: Descendants matching type Alert
+    t =   148.23s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   148.53s Default interruption handler not attempting to dismiss alert: unable to find any qualified button in Attributes: Alert, 0x10f31db80, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '4 digits entered'
+Element subtree:
+ →Alert, 0x10f31db80, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '4 digits entered'
+Path to element:
+ →Application, 0x10338e800, pid: 10624, label: 'File Manager'
+  ↳Window (Main), 0x10338cdc0, {{0.0, 0.0}, {1210.0, 834.0}}
+   ↳Other, 0x10338cf00, {{0.0, 0.0}, {1210.0, 834.0}}
+    ↳Other, 0x10338d040, {{0.0, 0.0}, {1210.0, 834.0}}
+     ↳Other, 0x10338e080, {{0.0, 0.0}, {1210.0, 834.0}}
+      ↳Other, 0x10338f340, {{0.0, 0.0}, {1210.0, 834.0}}
+       ↳Alert, 0x10f31db80, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '4 digits entered'
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  Output: {
+    Application, 0x10f368140, pid: 10624, label: 'File Manager'
+  }
+  ↪︎Find: Descendants matching type Alert
+    Output: {
+      Alert, 0x10f35cdc0, {{0.0, 0.0}, {1210.0, 834.0}}
+      Alert, 0x10f35db80, {{509.0, 51.5}, {192.0, 192.0}}
+      Alert, 0x10f35de00, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '4 digits entered'
+      Alert, 0x10f35ebc0, {{477.0, 570.5}, {72.0, 72.0}}
+    }
+    ↪︎Find: Identity Binding
+      Output: {
+        Alert, 0x10f34f840, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '4 digits entered'
+      }
+.
+    t =   148.53s         Find the "passcode.dots" Alert
+    t =   148.71s         Find the "passcode.dots" Alert
+    t =   148.86s No monitors handled UI interruption, checking to see if element still exists...
+    t =   148.87s             Checking existence of `"passcode.dots" Alert`
+    t =   149.03s Did not handle the interruption, but will attempt to continue…
+    t =   149.04s     Synthesize event
+    t =   149.39s     Wait for local.personal.filemanager to idle
+    t =   150.11s Tap "passcode.key.3" Button
+    t =   150.11s     Wait for local.personal.filemanager to idle
+    t =   150.12s     Find the "passcode.key.3" Button
+    t =   150.38s     Check for interrupting elements affecting "passcode.key.3" Button
+    t =   150.65s         Wait for com.apple.springboard to idle
+    t =   150.69s     Found 1 interrupting element:
+    t =   150.69s         Find the "passcode.dots" Alert
+    t =   150.91s "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   150.91s     Invoking UI interruption monitors for "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   150.91s         Find the "passcode.dots" Alert
+    t =   151.13s         Checking existence of `Button (Elements matching predicate 'userTestingAttributes CONTAINS "cancel-button"')`
+    t =   151.46s         Get all elements bound by accessibility element for: Elements matching predicate 'userTestingAttributes CONTAINS "default-button"'
+    t =   151.81s         Checking existence of `Button (Elements matching predicate 'label CONTAINS[d] "Don’t" OR label CONTAINS "Cancel"')`
+    t =   151.99s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   152.29s         Find: Descendants matching type Alert
+    t =   152.29s         Find: Identity Binding
+    t =   152.38s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   152.67s         Find: Descendants matching type Alert
+    t =   152.67s         Find: Identity Binding
+    t =   152.68s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   152.98s         Find: Descendants matching type Alert
+    t =   152.99s         Requesting snapshot of accessibility hierarchy for app with pid 10624
+    t =   153.33s Default interruption handler not attempting to dismiss alert: unable to find any qualified button in Attributes: Alert, 0x10f31db80, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '5 digits entered'
+Element subtree:
+ →Alert, 0x10f31db80, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '5 digits entered'
+Path to element:
+ →Application, 0x10338cdc0, pid: 10624, label: 'File Manager'
+  ↳Window (Main), 0x10338db80, {{0.0, 0.0}, {1210.0, 834.0}}
+   ↳Other, 0x10338d680, {{0.0, 0.0}, {1210.0, 834.0}}
+    ↳Other, 0x10338c640, {{0.0, 0.0}, {1210.0, 834.0}}
+     ↳Other, 0x10338d7c0, {{0.0, 0.0}, {1210.0, 834.0}}
+      ↳Other, 0x10338cc80, {{0.0, 0.0}, {1210.0, 834.0}}
+       ↳Alert, 0x10f31db80, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '5 digits entered'
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  Output: {
+    Application, 0x10f368140, pid: 10624, label: 'File Manager'
+  }
+  ↪︎Find: Descendants matching type Alert
+    Output: {
+      Alert, 0x10f35cdc0, {{0.0, 0.0}, {1210.0, 834.0}}
+      Alert, 0x10f35db80, {{509.0, 51.5}, {192.0, 192.0}}
+      Alert, 0x10f35de00, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '5 digits entered'
+      Alert, 0x10f35ebc0, {{477.0, 570.5}, {72.0, 72.0}}
+    }
+    ↪︎Find: Identity Binding
+      Output: {
+        Alert, 0x10f34f840, {{531.0, 271.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '5 digits entered'
+      }
+.
+    t =   153.33s         Find the "passcode.dots" Alert
+    t =   153.46s         Find the "passcode.dots" Alert
+    t =   153.56s No monitors handled UI interruption, checking to see if element still exists...
+    t =   153.57s             Checking existence of `"passcode.dots" Alert`
+    t =   153.68s Did not handle the interruption, but will attempt to continue…
+    t =   153.68s     Synthesize event
+    t =   154.00s     Wait for local.personal.filemanager to idle
+    t =   154.55s Waiting 20.0s for "library.lock" Button to exist
+    t =   155.57s     Checking `Expect predicate `existsNoRetry == 1` for object "library.lock" Button`
+    t =   155.57s         Checking existence of `"library.lock" Button`
+    t =   155.83s Waiting 15.0s for "item.Public" Any to exist
+    t =   156.85s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Public" Any`
+    t =   156.85s         Checking existence of `"item.Public" Any`
+    t =   157.43s Tap "item.Public" Any
+    t =   157.43s     Wait for local.personal.filemanager to idle
+    t =   157.43s     Find the "item.Public" Any
+    t =   157.78s     Check for interrupting elements affecting "item.Public" Cell
+    t =   157.98s         Wait for com.apple.springboard to idle
+    t =   158.08s     Synthesize event
+    t =   158.12s         Scroll element to visible
+    t =   158.13s                 Retrying failed scroll-to-visible with containing cell Cell, {{16.0, 239.5}, {285.5, 334.0}}, identifier: 'item.Public'
+    t =   158.13s         Find the "item.Public" Cell
+    t =   158.62s         Computed hit point {-1, -1} after scrolling to visible
+    t =   158.99s     Wait for local.personal.filemanager to idle
+    t =   160.85s Waiting 15.0s for "item.Projects" Any to exist
+    t =   161.88s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Projects" Any`
+    t =   161.88s         Checking existence of `"item.Projects" Any`
+    t =   162.58s Tap "item.Projects" Any
+    t =   162.58s     Wait for local.personal.filemanager to idle
+    t =   162.58s     Find the "item.Projects" Any
+    t =   163.19s     Check for interrupting elements affecting "item.Projects" Cell
+    t =   163.49s         Wait for com.apple.springboard to idle
+    t =   163.60s     Synthesize event
+    t =   163.66s         Scroll element to visible
+    t =   163.66s                 Retrying failed scroll-to-visible with containing cell Cell, {{611.0, 250.5}, {186.5, 235.0}}, identifier: 'item.Projects'
+    t =   163.67s         Find the "item.Projects" Cell
+    t =   164.73s         Computed hit point {-1, -1} after scrolling to visible
+    t =   165.13s     Wait for local.personal.filemanager to idle
+    t =   166.90s Waiting 15.0s for "item.Every kind" Any to exist
+    t =   167.93s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Every kind" Any`
+    t =   167.94s         Checking existence of `"item.Every kind" Any`
+    t =   168.35s Tap "item.Every kind" Any
+    t =   168.35s     Wait for local.personal.filemanager to idle
+    t =   168.36s     Find the "item.Every kind" Any
+    t =   168.83s     Check for interrupting elements affecting "item.Every kind" Cell
+    t =   169.11s         Wait for com.apple.springboard to idle
+    t =   169.21s     Synthesize event
+    t =   169.26s         Scroll element to visible
+    t =   169.26s                 Retrying failed scroll-to-visible with containing cell Cell, {{16.0, 250.5}, {285.5, 334.0}}, identifier: 'item.Every kind'
+    t =   169.26s         Find the "item.Every kind" Cell
+    t =   169.81s         Computed hit point {-1, -1} after scrolling to visible
+    t =   170.17s     Wait for local.personal.filemanager to idle
+    t =   172.05s Waiting 10.0s for "Every kind" NavigationBar to exist
+    t =   173.08s     Checking `Expect predicate `existsNoRetry == 1` for object "Every kind" NavigationBar`
+    t =   173.08s         Checking existence of `"Every kind" NavigationBar`
+    t =   173.51s Waiting 15.0s for "explorer.view" Any to exist
+    t =   174.51s     Checking `Expect predicate `existsNoRetry == 1` for object "explorer.view" Any`
+    t =   174.52s         Checking existence of `"explorer.view" Any`
+    t =   174.90s Tap "explorer.view" Any
+    t =   174.90s     Wait for local.personal.filemanager to idle
+    t =   174.91s     Find the "explorer.view" Any
+    t =   175.23s     Check for interrupting elements affecting "explorer.view" Button
+    t =   175.45s         Wait for com.apple.springboard to idle
+    t =   175.53s     Synthesize event
+    t =   175.57s         Scroll element to visible
+    t =   175.58s         Find the "explorer.view" Button
+    t =   175.94s         Computed hit point {-1, -1} after scrolling to visible
+    t =   176.29s     Wait for local.personal.filemanager to idle
+    t =   179.95s Tap "List" Button
+    t =   179.95s     Wait for local.personal.filemanager to idle
+    t =   179.96s     Find the "List" Button
+    t =   182.03s     Check for interrupting elements affecting "List" Button
+    t =   182.36s         Wait for com.apple.springboard to idle
+    t =   182.42s     Synthesize event
+    t =   182.78s     Wait for local.personal.filemanager to idle
+    t =   185.21s Tap Target Application 'local.personal.filemanager'[0.10, 0.90]
+    t =   185.22s     Wait for local.personal.filemanager to idle
+    t =   185.22s     Find the Target Application 'local.personal.filemanager'
+    t =   185.68s     Check for interrupting elements affecting "File Manager" Application
+    t =   185.97s         Wait for com.apple.springboard to idle
+    t =   186.04s     Synthesize event
+    t =   186.05s         Find the Target Application 'local.personal.filemanager'
+    t =   186.35s         Find the Target Application 'local.personal.filemanager'
+    t =   186.66s         Find the Target Application 'local.personal.filemanager'
+    t =   187.32s     Wait for local.personal.filemanager to idle
+    t =   189.77s Checking existence of `"item.Film.mp4" Any`
+    t =   190.48s Waiting 15.0s for "item.Film.mp4" Any to exist
+    t =   191.51s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Film.mp4" Any`
+    t =   191.52s         Checking existence of `"item.Film.mp4" Any`
+    t =   193.36s Tap "item.Film.mp4" Any
+    t =   193.36s     Wait for local.personal.filemanager to idle
+    t =   193.37s     Find the "item.Film.mp4" Any
+    t =   194.96s     Check for interrupting elements affecting "item.Film.mp4" Cell
+    t =   195.36s         Wait for com.apple.springboard to idle
+    t =   195.51s     Synthesize event
+    t =   195.57s         Scroll element to visible
+    t =   195.57s                 Retrying failed scroll-to-visible with containing cell Cell, {{20.0, 237.0}, {1170.0, 56.0}}, identifier: 'item.Film.mp4'
+    t =   195.58s         Find the "item.Film.mp4" Cell
+    t =   196.93s         Computed hit point {-1, -1} after scrolling to visible
+    t =   197.45s     Wait for local.personal.filemanager to idle
+    t =   199.22s Find the Target Application 'local.personal.filemanager'
+    t =   206.31s Find the Target Application 'local.personal.filemanager'
+    t =   206.72s Find the Target Application 'local.personal.filemanager'
+    t =   207.08s Find the Target Application 'local.personal.filemanager'
+    t =   207.48s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 333.6)
+    t =   207.49s     Wait for local.personal.filemanager to idle
+    t =   207.49s     Find the Target Application 'local.personal.filemanager'
+    t =   208.12s     Check for interrupting elements affecting "File Manager" Application
+    t =   208.87s         Wait for com.apple.springboard to idle
+    t =   208.94s     Synthesize event
+    t =   208.98s         Find the Target Application 'local.personal.filemanager'
+    t =   209.29s         Find the Target Application 'local.personal.filemanager'
+    t =   209.43s         Find the Target Application 'local.personal.filemanager'
+    t =   209.88s     Wait for local.personal.filemanager to idle
+    t =   209.89s Find the Target Application 'local.personal.filemanager'
+    t =   211.41s Double tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 350.3)
+    t =   211.42s     Wait for local.personal.filemanager to idle
+    t =   211.47s     Find the Target Application 'local.personal.filemanager'
+    t =   212.46s     Check for interrupting elements affecting "File Manager" Application
+    t =   214.42s         Wait for com.apple.springboard to idle
+    t =   214.48s     Synthesize event
+    t =   214.53s         Find the Target Application 'local.personal.filemanager'
+    t =   214.97s         Find the Target Application 'local.personal.filemanager'
+    t =   216.03s         Find the Target Application 'local.personal.filemanager'
+    t =   216.73s     Wait for local.personal.filemanager to idle
+    t =   216.91s Added attachment named 'Film.mp4 pre-pause scene and latest tree screen'
+    t =   217.04s Added attachment named 'Film.mp4 pre-pause scene and latest tree hierarchy'
+    t =   217.04s Find the Target Application 'local.personal.filemanager'
+    t =   218.34s Added attachment named 'Film.mp4 pause result screen'
+    t =   218.34s Added attachment named 'Film.mp4 pause result hierarchy'
+    t =   219.54s Find the Target Application 'local.personal.filemanager'
+    t =   219.78s Checking existence of `"player.canvas.Film.mp4" Any`
+    t =   220.50s Waiting 15.0s for "player.picture" Any to exist
+    t =   221.53s     Checking `Expect predicate `existsNoRetry == 1` for object "player.picture" Any`
+    t =   221.53s         Checking existence of `"player.picture" Any`
+    t =   224.27s Tap "player.picture" Any
+    t =   224.27s     Wait for local.personal.filemanager to idle
+    t =   224.31s     Find the "player.picture" Any
+    t =   226.48s     Check for interrupting elements affecting "player.picture" Button
+    t =   226.65s         Wait for com.apple.springboard to idle
+    t =   226.75s     Synthesize event
+    t =   227.14s     Wait for local.personal.filemanager to idle
+    t =   228.52s Waiting 12.0s for "picture.canvas.Film.mp4" Any to exist
+    t =   229.56s     Checking `Expect predicate `existsNoRetry == 1` for object "picture.canvas.Film.mp4" Any`
+    t =   229.56s         Checking existence of `"picture.canvas.Film.mp4" Any`
+    t =   230.14s Waiting 10.0s for "player.canvas.Film.mp4" Any to not exist
+    t =   231.18s     Checking `Expect predicate `existsNoRetry == 0` for object "player.canvas.Film.mp4" Any`
+    t =   231.18s         Checking existence of `"player.canvas.Film.mp4" Any`
+    t =   232.93s Checking existence of `"picture.more.Film.mp4" Button`
+    t =   233.09s Waiting 5.0s for "picture.more.Film.mp4" Button to exist
+    t =   234.13s     Checking `Expect predicate `existsNoRetry == 1` for object "picture.more.Film.mp4" Button`
+    t =   234.14s         Checking existence of `"picture.more.Film.mp4" Button`
+    t =   234.33s Tap "picture.more.Film.mp4" Button
+    t =   234.33s     Wait for local.personal.filemanager to idle
+    t =   234.34s     Find the "picture.more.Film.mp4" Button
+    t =   234.46s     Check for interrupting elements affecting "picture.more.Film.mp4" Button
+    t =   234.81s         Wait for com.apple.springboard to idle
+    t =   234.86s     Synthesize event
+    t =   235.20s     Wait for local.personal.filemanager to idle
+    t =   237.01s Waiting 4.0s for "Dock Right" Button to exist
+    t =   238.06s     Checking `Expect predicate `existsNoRetry == 1` for object "Dock Right" Button`
+    t =   238.07s         Checking existence of `"Dock Right" Button`
+    t =   238.77s Find the "Dock Right" Button
+    t =   239.25s Tap "Dock Right" Button
+    t =   239.25s     Wait for local.personal.filemanager to idle
+    t =   239.26s     Find the "Dock Right" Button
+    t =   239.77s     Check for interrupting elements affecting "Dock Right" Button
+    t =   240.25s         Wait for com.apple.springboard to idle
+    t =   240.35s     Synthesize event
+    t =   240.72s     Wait for local.personal.filemanager to idle
+    t =   243.95s Waiting 10.0s for "dock.divider.trailing" Any to exist
+    t =   244.98s     Checking `Expect predicate `existsNoRetry == 1` for object "dock.divider.trailing" Any`
+    t =   244.98s         Checking existence of `"dock.divider.trailing" Any`
+    t =   245.24s Waiting 10.0s for "dock.divider.leading" Any to not exist
+    t =   246.27s     Checking `Expect predicate `existsNoRetry == 0` for object "dock.divider.leading" Any`
+    t =   246.27s         Checking existence of `"dock.divider.leading" Any`
+    t =   249.07s Checking existence of `"picture.canvas.Film.mp4" Any`
+    t =   249.33s Find the "picture.canvas.Film.mp4" Any
+    t =   249.61s Find the Target Application 'local.personal.filemanager'
+    t =   249.83s Find the "dock.divider.trailing" Any
+TOUR picture Actual Film and divider, Dock Right
+    t =   251.44s Added attachment named 'PrivateViewersBesideADockedFilm 01 Actual Film and divider, Dock Right'
+    t =   251.45s Find the Target Application 'local.personal.filemanager'
+    t =   251.93s Checking existence of `"item.Note.txt" Any`
+    t =   252.59s Waiting 15.0s for "item.Note.txt" Any to exist
+    t =   253.64s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Note.txt" Any`
+    t =   253.64s         Checking existence of `"item.Note.txt" Any`
+    t =   254.61s Tap "item.Note.txt" Any
+    t =   254.61s     Wait for local.personal.filemanager to idle
+    t =   254.62s     Find the "item.Note.txt" Any
+    t =   255.62s     Check for interrupting elements affecting "item.Note.txt" Cell
+    t =   255.89s         Wait for com.apple.springboard to idle
+    t =   256.00s     Synthesize event
+    t =   256.07s         Scroll element to visible
+    t =   256.08s                 Retrying failed scroll-to-visible with containing cell Cell, {{20.0, 657.5}, {686.0, 56.0}}, identifier: 'item.Note.txt'
+    t =   256.08s         Find the "item.Note.txt" Cell
+    t =   256.86s         Computed hit point {-1, -1} after scrolling to visible
+    t =   257.25s     Wait for local.personal.filemanager to idle
+    t =   260.07s Find the Target Application 'local.personal.filemanager'
+    t =   260.87s Checking existence of `"preview.done" Button`
+    t =   261.53s Find the "preview.done" Button
+    t =   262.46s Tap "preview.done" Button[0.50, 0.50]
+    t =   262.46s     Wait for local.personal.filemanager to idle
+    t =   262.46s     Find the "preview.done" Button
+    t =   263.48s     Check for interrupting elements affecting "preview.done" Button
+    t =   263.92s         Wait for com.apple.springboard to idle
+    t =   263.99s     Synthesize event
+    t =   263.99s         Find the "preview.done" Button
+    t =   264.58s         Find the "preview.done" Button
+    t =   265.53s         Find the "preview.done" Button
+    t =   266.67s     Wait for local.personal.filemanager to idle
+    t =   268.67s Checking existence of `"library.lock" Button`
+    t =   268.86s Waiting 8.0s for "Every kind" NavigationBar to exist
+    t =   269.89s     Checking `Expect predicate `existsNoRetry == 1` for object "Every kind" NavigationBar`
+    t =   269.89s         Checking existence of `"Every kind" NavigationBar`
+    t =   270.21s Waiting 6.0s for "preview.done" Button to not exist
+    t =   271.23s     Checking `Expect predicate `existsNoRetry == 0` for object "preview.done" Button`
+    t =   271.24s         Checking existence of `"preview.done" Button`
+    t =   272.02s Checking existence of `"picture.canvas.Film.mp4" Button`
+    t =   272.29s Checking existence of `"dock.divider.trailing" Other`
+    t =   272.49s Checking existence of `"item.Pack.zip" Any`
+    t =   273.54s Checking existence of `"explorer.items" CollectionView`
+    t =   273.85s Swipe down "explorer.items" CollectionView
+    t =   273.85s     Wait for local.personal.filemanager to idle
+    t =   273.86s     Find the "explorer.items" CollectionView
+    t =   274.16s     Check for interrupting elements affecting "explorer.items" CollectionView
+    t =   274.38s         Wait for com.apple.springboard to idle
+    t =   274.45s     Synthesize event
+    t =   275.03s     Wait for local.personal.filemanager to idle
+    t =   276.40s Checking existence of `"item.Pack.zip" Any`
+    t =   277.79s Swipe up "explorer.items" CollectionView
+    t =   277.79s     Wait for local.personal.filemanager to idle
+    t =   278.00s     Find the "explorer.items" CollectionView
+    t =   278.49s     Check for interrupting elements affecting "explorer.items" CollectionView
+    t =   278.80s         Wait for com.apple.springboard to idle
+    t =   278.87s     Synthesize event
+    t =   279.46s     Wait for local.personal.filemanager to idle
+    t =   281.25s Checking existence of `"item.Pack.zip" Any`
+    t =   282.01s Checking existence of `"item.Pack.zip" Any`
+    t =   283.08s Waiting 15.0s for "item.Pack.zip" Any to exist
+    t =   284.10s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Pack.zip" Any`
+    t =   284.10s         Checking existence of `"item.Pack.zip" Any`
+    t =   285.09s Tap "item.Pack.zip" Any
+    t =   285.09s     Wait for local.personal.filemanager to idle
+    t =   285.10s     Find the "item.Pack.zip" Any
+    t =   286.06s     Check for interrupting elements affecting "item.Pack.zip" Cell
+    t =   286.37s         Wait for com.apple.springboard to idle
+    t =   286.59s     Synthesize event
+    t =   286.66s         Scroll element to visible
+    t =   286.66s                 Retrying failed scroll-to-visible with containing cell Cell, {{20.0, 560.5}, {686.0, 56.0}}, identifier: 'item.Pack.zip'
+    t =   286.66s         Find the "item.Pack.zip" Cell
+    t =   287.80s         Computed hit point {-1, -1} after scrolling to visible
+    t =   288.18s     Wait for local.personal.filemanager to idle
+    t =   290.57s Find the Target Application 'local.personal.filemanager'
+    t =   291.38s Checking existence of `"preview.done" Button`
+    t =   292.06s Find the "preview.done" Button
+    t =   292.73s Tap "preview.done" Button[0.50, 0.50]
+    t =   292.73s     Wait for local.personal.filemanager to idle
+    t =   292.74s     Find the "preview.done" Button
+    t =   293.44s     Check for interrupting elements affecting "preview.done" Button
+    t =   293.77s         Wait for com.apple.springboard to idle
+    t =   293.83s     Synthesize event
+    t =   293.84s         Find the "preview.done" Button
+    t =   294.44s         Find the "preview.done" Button
+    t =   295.04s         Find the "preview.done" Button
+    t =   296.03s     Wait for local.personal.filemanager to idle
+    t =   298.03s Checking existence of `"library.lock" Button`
+    t =   298.19s Waiting 8.0s for "Every kind" NavigationBar to exist
+    t =   299.22s     Checking `Expect predicate `existsNoRetry == 1` for object "Every kind" NavigationBar`
+    t =   299.22s         Checking existence of `"Every kind" NavigationBar`
+    t =   299.58s Waiting 6.0s for "preview.done" Button to not exist
+    t =   300.62s     Checking `Expect predicate `existsNoRetry == 0` for object "preview.done" Button`
+    t =   300.62s         Checking existence of `"preview.done" Button`
+    t =   301.71s Checking existence of `"picture.canvas.Film.mp4" Button`
+    t =   302.08s Checking existence of `"dock.divider.trailing" Other`
+    t =   302.37s Checking existence of `"picture.more.Film.mp4" Button`
+    t =   302.70s Waiting 5.0s for "picture.more.Film.mp4" Button to exist
+    t =   303.71s     Checking `Expect predicate `existsNoRetry == 1` for object "picture.more.Film.mp4" Button`
+    t =   303.71s         Checking existence of `"picture.more.Film.mp4" Button`
+    t =   303.95s Tap "picture.more.Film.mp4" Button
+    t =   303.95s     Wait for local.personal.filemanager to idle
+    t =   303.96s     Find the "picture.more.Film.mp4" Button
+    t =   304.15s     Check for interrupting elements affecting "picture.more.Film.mp4" Button
+    t =   304.49s         Wait for com.apple.springboard to idle
+    t =   304.56s     Synthesize event
+    t =   304.90s     Wait for local.personal.filemanager to idle
+    t =   306.91s Waiting 4.0s for "Dock Left" Button to exist
+    t =   307.94s     Checking `Expect predicate `existsNoRetry == 1` for object "Dock Left" Button`
+    t =   307.95s         Checking existence of `"Dock Left" Button`
+    t =   308.68s Find the "Dock Left" Button
+    t =   309.39s Tap "Dock Left" Button
+    t =   309.39s     Wait for local.personal.filemanager to idle
+    t =   309.40s     Find the "Dock Left" Button
+    t =   310.09s     Check for interrupting elements affecting "Dock Left" Button
+    t =   310.42s         Wait for com.apple.springboard to idle
+    t =   310.47s     Synthesize event
+    t =   310.82s     Wait for local.personal.filemanager to idle
+    t =   313.56s Waiting 10.0s for "dock.divider.leading" Any to exist
+    t =   314.61s     Checking `Expect predicate `existsNoRetry == 1` for object "dock.divider.leading" Any`
+    t =   314.61s         Checking existence of `"dock.divider.leading" Any`
+    t =   314.84s Waiting 10.0s for "dock.divider.trailing" Any to not exist
+    t =   315.85s     Checking `Expect predicate `existsNoRetry == 0` for object "dock.divider.trailing" Any`
+    t =   315.85s         Checking existence of `"dock.divider.trailing" Any`
+    t =   317.96s Checking existence of `"picture.canvas.Film.mp4" Button`
+    t =   318.17s Find the "picture.canvas.Film.mp4" Button
+    t =   318.50s Find the Target Application 'local.personal.filemanager'
+    t =   318.77s Find the "dock.divider.leading" Any
+TOUR picture Actual Film and divider, Dock Left
+    t =   320.55s Added attachment named 'PrivateViewersBesideADockedFilm 02 Actual Film and divider, Dock Left'
+    t =   320.55s Find the Target Application 'local.personal.filemanager'
+Dock clearance witness: Song (520.0, 24.5, 654.0, 44.0); nav (484.0, 32.0, 726.0, 54.0); actual safe (0.0, 32.0, 1210.0, 782.0); Browser (520.0, 32.0, 18.0, 36.5); Lock (1156.0, 32.0, 18.0, 36.5)
+    t =   321.14s Checking existence of `"Every kind" NavigationBar`
+    t =   321.45s Checking existence of `"explorer.items" CollectionView`
+    t =   322.11s Checking existence of `"explorer.browser" Button`
+    t =   322.26s Checking existence of `"library.lock" Button`
+    t =   322.41s Checking existence of `"picture.canvas.Film.mp4" Button`
+    t =   322.70s Checking existence of `"dock.divider.leading" Other`
+    t =   323.01s Checking existence of `"player.canvas.Song.wav" Any`
+    t =   325.53s Find the "explorer.items" CollectionView
+    t =   326.17s Checking existence of `"item.Song.wav" Cell`
+    t =   326.87s Get number of matches for: Elements matching predicate 'identifier == "" AND label == "Song.wav"'
+    t =   327.47s Find the Button (First Match)
+    t =   327.99s Find the "explorer.items" CollectionView
+    t =   328.53s Find the Target Application 'local.personal.filemanager'
+    t =   328.86s Find the "explorer.items" CollectionView
+    t =   329.48s Find the Button (First Match)
+    t =   330.01s Find the "Every kind" NavigationBar
+    t =   330.35s Find the "explorer.browser" Button
+    t =   330.65s Find the "library.lock" Button
+    t =   331.09s Find the "item.Song.wav" Cell
+    t =   332.06s Find the "item.Song.wav" Cell
+DOCK-TOUCH: Song action (520.0, 24.5, 654.0, 44.0); nav (484.0, 32.0, 726.0, 54.0); Browser overlap (520.0, 32.0, 18.0, 36.5); Lock overlap (1156.0, 32.0, 18.0, 36.5); host (0.0, 0.0, 1210.0, 834.0); native collection (484.0, 0.0, 726.0, 834.0); clipped viewport (484.0, 0.0, 726.0, 834.0); system-safe area (0.0, 32.0, 1210.0, 782.0); above bar (520.0, 24.5, 654.0, 7.5); within clip (520.0, 24.5, 654.0, 7.5); within clip AND safe (520.0, 32.0, 654.0, 0.0)
+    t =   332.91s Added attachment named 'Dock touch observations'
+    t =   333.39s Added attachment named 'Dock touch scene'
+DOCK-TOUCH: The strip intersects the native collection only outside the host's system-safe area; no system-area tap and no claim that the native view clips it.
+    t =   333.40s Added attachment named 'Dock touch observations'
+    t =   333.76s Added attachment named 'Dock touch scene'
+    t =   333.76s Checking existence of `"Every kind" NavigationBar`
+    t =   334.03s Checking existence of `"explorer.items" CollectionView`
+    t =   334.83s Checking existence of `"explorer.browser" Button`
+    t =   335.08s Checking existence of `"library.lock" Button`
+    t =   335.33s Checking existence of `"picture.canvas.Film.mp4" Button`
+    t =   335.76s Checking existence of `"dock.divider.leading" Other`
+    t =   336.16s Checking existence of `"player.canvas.Song.wav" Any`
+    t =   339.89s Get number of matches for: Elements matching predicate 'identifier == "" AND label == "Song.wav"'
+    t =   340.81s Find the Button (First Match)
+    t =   341.97s Find the "explorer.browser" Button
+    t =   342.36s Find the "explorer.browser" Button
+    t =   342.60s Find the Target Application 'local.personal.filemanager'
+    t =   342.87s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (529.0, 50.2)
+    t =   342.87s     Wait for local.personal.filemanager to idle
+    t =   342.88s     Find the Target Application 'local.personal.filemanager'
+    t =   343.16s     Check for interrupting elements affecting "File Manager" Application
+    t =   343.51s         Wait for com.apple.springboard to idle
+    t =   343.57s     Synthesize event
+    t =   343.57s         Find the Target Application 'local.personal.filemanager'
+    t =   344.06s         Find the Target Application 'local.personal.filemanager'
+    t =   344.40s         Find the Target Application 'local.personal.filemanager'
+    t =   344.95s     Wait for local.personal.filemanager to idle
+    t =   347.56s Waiting 8.0s for "browser.files" Button to exist
+    t =   348.60s     Checking `Expect predicate `existsNoRetry == 1` for object "browser.files" Button`
+    t =   348.61s         Checking existence of `"browser.files" Button`
+    t =   349.56s Find the "browser.files" Button
+    t =   350.85s Waiting 6.0s for "browser.newTab" Button to exist
+    t =   351.89s     Checking `Expect predicate `existsNoRetry == 1` for object "browser.newTab" Button`
+    t =   351.89s         Checking existence of `"browser.newTab" Button`
+    t =   354.14s Checking existence of `"player.canvas.Song.wav" Any`
+    t =   357.00s Find the "browser.files" Button
+    t =   357.21s Find the Target Application 'local.personal.filemanager'
+    t =   357.34s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (516.0, 54.0)
+    t =   357.34s     Wait for local.personal.filemanager to idle
+    t =   357.35s     Find the Target Application 'local.personal.filemanager'
+    t =   357.45s     Check for interrupting elements affecting "File Manager" Application
+    t =   357.58s         Wait for com.apple.springboard to idle
+    t =   357.63s     Synthesize event
+    t =   357.64s         Find the Target Application 'local.personal.filemanager'
+    t =   357.71s         Find the Target Application 'local.personal.filemanager'
+    t =   357.79s         Find the Target Application 'local.personal.filemanager'
+    t =   358.19s     Wait for local.personal.filemanager to idle
+    t =   360.09s Waiting 10.0s for "Every kind" NavigationBar to exist
+    t =   361.14s     Checking `Expect predicate `existsNoRetry == 1` for object "Every kind" NavigationBar`
+    t =   361.14s         Checking existence of `"Every kind" NavigationBar`
+    t =   361.38s Checking existence of `"Every kind" NavigationBar`
+    t =   361.64s Checking existence of `"explorer.items" CollectionView`
+    t =   362.13s Checking existence of `"explorer.browser" Button`
+    t =   362.30s Checking existence of `"library.lock" Button`
+    t =   362.38s Checking existence of `"picture.canvas.Film.mp4" Button`
+    t =   362.63s Checking existence of `"dock.divider.leading" Other`
+    t =   362.91s Checking existence of `"player.canvas.Song.wav" Any`
+DOCK-TOUCH: Physical contact (529.0, 50.25) opened Browser; Files restored the same docked folder.
+    t =   366.28s Added attachment named 'Dock touch observations'
+    t =   366.84s Added attachment named 'Dock touch scene'
+    t =   366.84s Checking existence of `"item.Song.wav" Cell`
+    t =   367.79s Find the "item.Song.wav" Cell
+    t =   368.43s Find the Target Application 'local.personal.filemanager'
+    t =   368.67s Find the Target Application 'local.personal.filemanager'
+    t =   368.91s Press Target Application 'local.personal.filemanager'[0.00, 0.00] -> (847.0, 525.0) for 0.1 seconds, then drag to Target Application 'local.personal.filemanager'[0.00, 0.00] -> (847.0, 375.0) with velocity of 250.00 pixels per second, and then hold for 0.2 seconds 
+    t =   368.91s     Wait for local.personal.filemanager to idle
+    t =   368.93s     Find the Target Application 'local.personal.filemanager'
+    t =   369.20s     Check for interrupting elements affecting "File Manager" Application
+    t =   369.46s         Wait for com.apple.springboard to idle
+    t =   369.51s     Synthesize event
+    t =   369.52s         Find the Target Application 'local.personal.filemanager'
+    t =   369.82s         Find the Target Application 'local.personal.filemanager'
+    t =   370.11s         Find the Target Application 'local.personal.filemanager'
+    t =   370.40s         Find the Target Application 'local.personal.filemanager'
+    t =   370.59s         Find the Target Application 'local.personal.filemanager'
+    t =   371.83s     Wait for local.personal.filemanager to idle
+    t =   372.75s Checking existence of `"item.Song.wav" Cell`
+    t =   373.57s Find the "item.Song.wav" Cell
+    t =   374.49s Checking existence of `"explorer.items" CollectionView`
+    t =   374.93s Checking existence of `"Every kind" NavigationBar`
+    t =   375.06s Checking existence of `"library.lock" Button`
+    t =   375.14s Checking existence of `"explorer.browser" Button`
+    t =   375.19s Find the "explorer.items" CollectionView
+    t =   375.60s Find the Target Application 'local.personal.filemanager'
+    t =   376.02s Find the "Every kind" NavigationBar
+    t =   376.32s Checking existence of `"item.Song.wav" Cell`
+    t =   376.99s Find the "item.Song.wav" Cell
+    t =   377.60s Find the "item.Song.wav" Cell
+    t =   378.01s Find the "library.lock" Button
+    t =   378.20s Find the "explorer.browser" Button
+TOUR picture Reachable after scrolling, Song.wav
+    t =   379.71s Added attachment named 'PrivateViewersBesideADockedFilm 03 Reachable after scrolling, Song.wav'
+    t =   379.71s Find the Target Application 'local.personal.filemanager'
+    t =   379.86s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (847.0, 372.0)
+    t =   379.86s     Wait for local.personal.filemanager to idle
+    t =   379.87s     Find the Target Application 'local.personal.filemanager'
+    t =   380.05s     Check for interrupting elements affecting "File Manager" Application
+    t =   380.28s         Wait for com.apple.springboard to idle
+    t =   380.32s     Synthesize event
+    t =   380.33s         Find the Target Application 'local.personal.filemanager'
+    t =   380.51s         Find the Target Application 'local.personal.filemanager'
+    t =   380.71s         Find the Target Application 'local.personal.filemanager'
+    t =   381.23s     Wait for local.personal.filemanager to idle
+    t =   381.47s Waiting 10.0s for "player.canvas.Song.wav" Any to exist
+    t =   382.51s     Checking `Expect predicate `existsNoRetry == 1` for object "player.canvas.Song.wav" Any`
+    t =   382.52s         Checking existence of `"player.canvas.Song.wav" Any`
+    t =   383.47s Checking existence of `"preview.done" Button`
+    t =   384.82s Waiting 8.0s for "player.canvas.Song.wav" Any to exist
+    t =   385.88s     Checking `Expect predicate `existsNoRetry == 1` for object "player.canvas.Song.wav" Any`
+    t =   385.88s         Checking existence of `"player.canvas.Song.wav" Any`
+    t =   386.12s Checking existence of `"player.close" Button`
+    t =   386.31s Waiting 6.0s for "player.close" Button to exist
+    t =   387.36s     Checking `Expect predicate `existsNoRetry == 1` for object "player.close" Button`
+    t =   387.37s         Checking existence of `"player.close" Button`
+    t =   387.49s Tap "player.close" Button[0.50, 0.50]
+    t =   387.49s     Wait for local.personal.filemanager to idle
+    t =   387.50s     Find the "player.close" Button
+    t =   387.59s     Check for interrupting elements affecting "player.close" Button
+    t =   387.74s         Wait for com.apple.springboard to idle
+    t =   387.82s     Synthesize event
+    t =   387.82s         Find the "player.close" Button
+    t =   387.94s         Find the "player.close" Button
+    t =   388.04s         Find the "player.close" Button
+    t =   388.48s     Wait for local.personal.filemanager to idle
+    t =   389.23s Waiting 8.0s for "player.canvas.Song.wav" Any to not exist
+    t =   390.27s     Checking `Expect predicate `existsNoRetry == 0` for object "player.canvas.Song.wav" Any`
+    t =   390.27s         Checking existence of `"player.canvas.Song.wav" Any`
+    t =   392.20s Checking existence of `"library.lock" Button`
+    t =   392.26s Waiting 8.0s for "Every kind" NavigationBar to exist
+    t =   393.31s     Checking `Expect predicate `existsNoRetry == 1` for object "Every kind" NavigationBar`
+    t =   393.31s         Checking existence of `"Every kind" NavigationBar`
+    t =   393.48s Waiting 6.0s for "preview.done" Button to not exist
+    t =   394.51s     Checking `Expect predicate `existsNoRetry == 0` for object "preview.done" Button`
+    t =   394.51s         Checking existence of `"preview.done" Button`
+    t =   395.28s Checking existence of `"item.Note.txt" Any`
+    t =   395.88s Waiting 15.0s for "item.Note.txt" Any to exist
+    t =   396.93s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Note.txt" Any`
+    t =   396.93s         Checking existence of `"item.Note.txt" Any`
+    t =   397.61s Tap "item.Note.txt" Any
+    t =   397.61s     Wait for local.personal.filemanager to idle
+    t =   397.62s     Find the "item.Note.txt" Any
+    t =   398.48s     Check for interrupting elements affecting "item.Note.txt" Cell
+    t =   399.25s         Wait for com.apple.springboard to idle
+    t =   399.34s     Synthesize event
+    t =   399.68s     Wait for local.personal.filemanager to idle
+    t =   401.71s Find the Target Application 'local.personal.filemanager'
+    t =   402.25s Checking existence of `"preview.done" Button`
+    t =   403.24s Find the "preview.done" Button
+    t =   404.06s Tap "preview.done" Button[0.50, 0.50]
+    t =   404.06s     Wait for local.personal.filemanager to idle
+    t =   404.06s     Find the "preview.done" Button
+    t =   404.63s     Check for interrupting elements affecting "preview.done" Button
+    t =   404.99s         Wait for com.apple.springboard to idle
+    t =   405.34s     Synthesize event
+    t =   405.35s         Find the "preview.done" Button
+    t =   406.19s         Find the "preview.done" Button
+    t =   406.65s         Find the "preview.done" Button
+    t =   407.35s     Wait for local.personal.filemanager to idle
+    t =   409.21s Checking existence of `"library.lock" Button`
+    t =   409.28s Waiting 8.0s for "Every kind" NavigationBar to exist
+    t =   410.35s     Checking `Expect predicate `existsNoRetry == 1` for object "Every kind" NavigationBar`
+    t =   410.35s         Checking existence of `"Every kind" NavigationBar`
+    t =   410.84s Waiting 6.0s for "preview.done" Button to not exist
+    t =   411.87s     Checking `Expect predicate `existsNoRetry == 0` for object "preview.done" Button`
+    t =   411.88s         Checking existence of `"preview.done" Button`
+    t =   412.63s Checking existence of `"picture.canvas.Film.mp4" Button`
+    t =   412.76s Checking existence of `"dock.divider.leading" Other`
+    t =   412.94s Checking existence of `"item.Pack.zip" Any`
+    t =   414.55s Checking existence of `"explorer.items" CollectionView`
+    t =   414.93s Swipe down "explorer.items" CollectionView
+    t =   414.93s     Wait for local.personal.filemanager to idle
+    t =   414.94s     Find the "explorer.items" CollectionView
+    t =   415.23s     Check for interrupting elements affecting "explorer.items" CollectionView
+    t =   415.45s         Wait for com.apple.springboard to idle
+    t =   415.49s     Synthesize event
+    t =   416.03s     Wait for local.personal.filemanager to idle
+    t =   417.45s Checking existence of `"item.Pack.zip" Any`
+    t =   419.07s Swipe up "explorer.items" CollectionView
+    t =   419.08s     Wait for local.personal.filemanager to idle
+    t =   419.29s     Find the "explorer.items" CollectionView
+    t =   419.58s     Check for interrupting elements affecting "explorer.items" CollectionView
+    t =   419.87s         Wait for com.apple.springboard to idle
+    t =   419.91s     Synthesize event
+    t =   420.43s     Wait for local.personal.filemanager to idle
+    t =   422.27s Checking existence of `"item.Pack.zip" Any`
+    t =   423.14s Checking existence of `"item.Pack.zip" Any`
+    t =   424.00s Waiting 15.0s for "item.Pack.zip" Any to exist
+    t =   425.05s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Pack.zip" Any`
+    t =   425.06s         Checking existence of `"item.Pack.zip" Any`
+    t =   425.66s Tap "item.Pack.zip" Any
+    t =   425.66s     Wait for local.personal.filemanager to idle
+    t =   425.67s     Find the "item.Pack.zip" Any
+    t =   426.25s     Check for interrupting elements affecting "item.Pack.zip" Cell
+    t =   426.57s         Wait for com.apple.springboard to idle
+    t =   426.77s     Synthesize event
+    t =   427.18s     Wait for local.personal.filemanager to idle
+    t =   429.37s Find the Target Application 'local.personal.filemanager'
+    t =   430.12s Checking existence of `"preview.done" Button`
+    t =   430.77s Find the "preview.done" Button
+    t =   431.26s Tap "preview.done" Button[0.50, 0.50]
+    t =   431.26s     Wait for local.personal.filemanager to idle
+    t =   431.27s     Find the "preview.done" Button
+    t =   431.74s     Check for interrupting elements affecting "preview.done" Button
+    t =   432.14s         Wait for com.apple.springboard to idle
+    t =   432.20s     Synthesize event
+    t =   432.20s         Find the "preview.done" Button
+    t =   432.83s         Find the "preview.done" Button
+    t =   433.46s         Find the "preview.done" Button
+    t =   434.48s     Wait for local.personal.filemanager to idle
+    t =   436.51s Checking existence of `"library.lock" Button`
+    t =   436.69s Waiting 8.0s for "Every kind" NavigationBar to exist
+    t =   437.71s     Checking `Expect predicate `existsNoRetry == 1` for object "Every kind" NavigationBar`
+    t =   437.72s         Checking existence of `"Every kind" NavigationBar`
+    t =   437.99s Waiting 6.0s for "preview.done" Button to not exist
+    t =   439.06s     Checking `Expect predicate `existsNoRetry == 0` for object "preview.done" Button`
+    t =   439.06s         Checking existence of `"preview.done" Button`
+    t =   441.39s Checking existence of `"picture.canvas.Film.mp4" Button`
+    t =   441.90s Checking existence of `"dock.divider.leading" Other`
+    t =   442.36s Checking existence of `"Every kind" NavigationBar`
+    t =   442.77s Checking existence of `"explorer.items" CollectionView`
+    t =   443.39s Checking existence of `"explorer.browser" Button`
+    t =   443.65s Checking existence of `"library.lock" Button`
+    t =   443.92s Checking existence of `"picture.canvas.Film.mp4" Button`
+    t =   444.44s Checking existence of `"dock.divider.leading" Other`
+    t =   444.80s Checking existence of `"player.canvas.Song.wav" Any`
+    t =   449.36s Find the "library.lock" Button
+    t =   449.57s Find the "library.lock" Button
+    t =   450.10s Find the "library.lock" Button
+    t =   450.63s Find the Target Application 'local.personal.filemanager'
+    t =   451.07s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (1165.0, 50.2)
+    t =   451.07s     Wait for local.personal.filemanager to idle
+    t =   451.09s     Find the Target Application 'local.personal.filemanager'
+    t =   451.38s     Check for interrupting elements affecting "File Manager" Application
+    t =   451.70s         Wait for com.apple.springboard to idle
+    t =   451.74s     Synthesize event
+    t =   451.76s         Find the Target Application 'local.personal.filemanager'
+    t =   452.04s         Find the Target Application 'local.personal.filemanager'
+    t =   452.32s         Find the Target Application 'local.personal.filemanager'
+    t =   452.95s     Wait for local.personal.filemanager to idle
+    t =   454.85s Waiting 10.0s for "library.lock" Button to not exist
+    t =   455.92s     Checking `Expect predicate `existsNoRetry == 0` for object "library.lock" Button`
+    t =   455.92s         Checking existence of `"library.lock" Button`
+    t =   458.73s Waiting 10.0s for "item.Projects" Any to exist
+    t =   459.74s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Projects" Any`
+    t =   459.74s         Checking existence of `"item.Projects" Any`
+    t =   460.26s Checking existence of `"Every kind" NavigationBar`
+DOCK-TOUCH: Scrolled Song.wav with a physical drag, opened and closed it at its clear location, then independently locked using (1165.0, 50.25).
+    t =   461.01s Added attachment named 'Dock touch observations'
+    t =   461.40s Added attachment named 'Dock touch scene'
+    t =   461.41s Tear Down
+Test Case '-[FileManagerUITests.CornerClearanceUITests testPrivateViewersBesideADockedFilm]' passed (461.985 seconds).
+Test Suite 'CornerClearanceUITests' passed at 2026-12-31 09:30:58.374.
+	 Executed 1 test, with 0 failures (0 unexpected) in 461.985 (462.000) seconds
+Test Suite 'FileManagerUITests.xctest' passed at 2026-12-31 09:30:58.375.
+	 Executed 1 test, with 0 failures (0 unexpected) in 461.985 (462.002) seconds
+Test Suite 'Selected tests' passed at 2026-12-31 09:30:58.377.
+	 Executed 1 test, with 0 failures (0 unexpected) in 461.985 (462.004) seconds
+2026-12-31 09:30:59.312 xcodebuild[8022:630258] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:30:59.342 xcodebuild[8022:630258] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:30:59.491 xcodebuild[8022:630258] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:30:59.638 xcodebuild[8022:630258] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:30:59.639 xcodebuild[8022:630258] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:30:59.640 xcodebuild[8022:630258] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:31:00.032 xcodebuild[8022:630258] [MT] IDETestOperationsObserverDebug: 490.182 elapsed -- Testing started completed.
+2026-12-31 09:31:00.033 xcodebuild[8022:630258] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2026-12-31 09:31:00.033 xcodebuild[8022:630258] [MT] IDETestOperationsObserverDebug: 490.182 sec, +490.182 sec -- end
+
+Test session results, code coverage, and logs:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+** TEST EXECUTE SUCCEEDED **
+
+Testing started

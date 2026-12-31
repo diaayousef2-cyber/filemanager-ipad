@@ -1,0 +1,60 @@
+[08:33:30 UTC] After the build: load { 95.27 87.32 84.21 }, System-wide memory free percentage: 59%
+[08:33:45 UTC] After the build: load { 88.57 86.33 83.92 }, System-wide memory free percentage: 60%
+[08:34:01 UTC] After the build: load { 71.41 82.63 82.64 }, System-wide memory free percentage: 60%
+[08:34:16 UTC] After the build: load { 56.38 78.76 81.26 }, System-wide memory free percentage: 60%
+[08:34:31 UTC] After the build: load { 46.17 75.43 80.03 }, System-wide memory free percentage: 60%
+[08:34:46 UTC] After the build: load { 40.84 72.79 79.00 }, System-wide memory free percentage: 60%
+[08:35:01 UTC] After the build: load { 35.08 69.98 77.89 }, System-wide memory free percentage: 60%
+[08:35:16 UTC] After the build: load { 27.92 66.69 76.58 }, System-wide memory free percentage: 60%
+[08:35:31 UTC] After the build: load { 22.73 63.63 75.31 }, System-wide memory free percentage: 60%
+[08:35:47 UTC] After the build: load { 22.64 61.58 74.38 }, System-wide memory free percentage: 60%
+[08:36:02 UTC] After the build: not calm after 150 seconds
+local.personal.filemanager: 5994
+Detected file type from extension: PNG
+Note: No display specified. Defaulting to display: D6605D65-8A26-4E5A-A3A3-0E771ACB3472 (screenID: 1, name: LCD)
+Wrote screenshot to: /Users/runner/work/filemanager-ipad/filemanager-ipad/build/log/smoke-light.png
+Detected file type from extension: PNG
+Note: No display specified. Defaulting to display: D6605D65-8A26-4E5A-A3A3-0E771ACB3472 (screenID: 1, name: LCD)
+Wrote screenshot to: /Users/runner/work/filemanager-ipad/filemanager-ipad/build/log/smoke-dark.png
+[08:36:33 UTC] Built app startup smoke complete
+startup check: 0
+[09:06:26 UTC] After the build: load { 66.78 40.52 41.70 }, System-wide memory free percentage: 56%
+[09:06:41 UTC] After the build: load { 59.25 40.24 41.58 }, System-wide memory free percentage: 56%
+[09:06:56 UTC] After the build: load { 50.68 39.31 41.22 }, System-wide memory free percentage: 56%
+[09:07:12 UTC] After the build: load { 40.69 37.82 40.65 }, System-wide memory free percentage: 56%
+[09:07:27 UTC] After the build: load { 37.48 37.33 40.43 }, System-wide memory free percentage: 57%
+[09:07:42 UTC] After the build: load { 29.76 35.63 39.77 }, System-wide memory free percentage: 57%
+[09:07:57 UTC] After the build: load { 25.67 34.44 39.27 }, System-wide memory free percentage: 57%
+[09:08:12 UTC] After the build: load { 21.04 32.98 38.67 }, System-wide memory free percentage: 57%
+[09:08:27 UTC] After the build: load { 20.00 32.17 38.27 }, System-wide memory free percentage: 57%
+[09:08:42 UTC] After the build: load { 18.57 31.28 37.85 }, System-wide memory free percentage: 57%
+[09:08:58 UTC] After the build: not calm after 150 seconds
+local.personal.filemanager: 49155
+Detected file type from extension: PNG
+Note: No display specified. Defaulting to display: D6605D65-8A26-4E5A-A3A3-0E771ACB3472 (screenID: 1, name: LCD)
+Wrote screenshot to: /Users/runner/work/filemanager-ipad/filemanager-ipad/build/log/smoke-light.png
+Detected file type from extension: PNG
+Note: No display specified. Defaulting to display: D6605D65-8A26-4E5A-A3A3-0E771ACB3472 (screenID: 1, name: LCD)
+Wrote screenshot to: /Users/runner/work/filemanager-ipad/filemanager-ipad/build/log/smoke-dark.png
+[09:09:27 UTC] Built app startup smoke complete
+startup check: 0
+[09:19:38 UTC] After the build: load { 87.79 75.43 58.41 }, System-wide memory free percentage: 56%
+[09:19:53 UTC] After the build: load { 77.45 73.80 58.13 }, System-wide memory free percentage: 56%
+[09:20:09 UTC] After the build: load { 62.88 70.78 57.33 }, System-wide memory free percentage: 56%
+[09:20:24 UTC] After the build: load { 51.40 67.82 56.51 }, System-wide memory free percentage: 56%
+[09:20:39 UTC] After the build: load { 46.75 65.97 56.04 }, System-wide memory free percentage: 56%
+[09:20:54 UTC] After the build: load { 41.26 63.81 55.44 }, System-wide memory free percentage: 56%
+[09:21:09 UTC] After the build: load { 37.52 61.86 54.89 }, System-wide memory free percentage: 56%
+[09:21:24 UTC] After the build: load { 30.74 58.74 53.94 }, System-wide memory free percentage: 56%
+[09:21:39 UTC] After the build: load { 34.53 58.16 53.81 }, System-wide memory free percentage: 56%
+[09:21:55 UTC] After the build: load { 32.34 56.52 53.30 }, System-wide memory free percentage: 57%
+[09:22:10 UTC] After the build: not calm after 150 seconds
+local.personal.filemanager: 6387
+Detected file type from extension: PNG
+Note: No display specified. Defaulting to display: D6605D65-8A26-4E5A-A3A3-0E771ACB3472 (screenID: 1, name: LCD)
+Wrote screenshot to: /Users/runner/work/filemanager-ipad/filemanager-ipad/build/log/smoke-light.png
+Detected file type from extension: PNG
+Note: No display specified. Defaulting to display: D6605D65-8A26-4E5A-A3A3-0E771ACB3472 (screenID: 1, name: LCD)
+Wrote screenshot to: /Users/runner/work/filemanager-ipad/filemanager-ipad/build/log/smoke-dark.png
+[09:22:33 UTC] Built app startup smoke complete
+startup check: 0

@@ -1,0 +1,420 @@
+Command line invocation:
+    /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/xcodebuild test-without-building -xctestrun build/TestDerivedData/Build/Products/FileManager_iphonesimulator27.1-arm64.xctestrun -destination "platform=iOS Simulator,id=AFB5081C-5C5C-4641-9D87-655A12D168E5" -resultBundlePath build/Tour.xcresult -parallel-testing-enabled NO -collect-test-diagnostics never -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 600 "-only-testing:FileManagerUITests/ExplorerControlDesignUITests/testTrashConfirmationCancelThenRestoreViaSelectionBarKeepsOtherRows"
+
+Writing result bundle at path:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+2026-12-31 09:31:21.105 xcodebuild[38940:694713] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:31:35.476073+0000 FileManagerUITests-Runner[39690:696403] [Default] Running tests...
+2026-12-31 09:31:35.562755+0000 FileManagerUITests-Runner[39690:696403] [UIKit App Config] Update the Info.plist: Launch screens will soon be required.
+    t =      nans Interface orientation changed to Landscape Right
+Test Suite 'Selected tests' started at 2026-12-31 09:31:44.351.
+Test Suite 'FileManagerUITests.xctest' started at 2026-12-31 09:31:44.353.
+Test Suite 'ExplorerControlDesignUITests' started at 2026-12-31 09:31:44.353.
+Test Case '-[FileManagerUITests.ExplorerControlDesignUITests testTrashConfirmationCancelThenRestoreViaSelectionBarKeepsOtherRows]' started.
+    t =     0.06s Start Test at 2026-12-31 09:31:44.415
+    t =     0.15s Set Up
+    t =     0.28s     Getting device orientation
+    t =     0.28s     Setting device orientation to Landscape Left
+    t =     0.32s         Wait for com.apple.springboard to idle
+    t =     0.35s Open local.personal.filemanager
+    t =     0.35s     Launch local.personal.filemanager
+2026-12-31 09:31:45.290 xcodebuild[38940:694713] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+2026-12-31 09:31:45.290 xcodebuild[38940:694713] [MT] IDELaunchParametersSnapshot: no debugger version
+objc[39690]: Class UIAccessibilityLoaderWebShared is implemented in both /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebKit.axbundle/WebKit (0x107854398) and /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebCore.axbundle/WebCore (0x107948310). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+2026-12-31 09:31:45.461 xcodebuild[38940:694713] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+    t =    19.11s         Setting up automation session
+    t =    25.23s         Wait for local.personal.filemanager to idle
+    t =    30.45s Waiting 60.0s for "item.Archive" Any to exist
+    t =    31.46s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Archive" Any`
+    t =    31.46s         Checking existence of `"item.Archive" Any`
+<unknown>:0: warning: -[FileManagerUITests.ExplorerControlDesignUITests testTrashConfirmationCancelThenRestoreViaSelectionBarKeepsOtherRows] : [Internal] Thread running at User-initiated quality-of-service class waiting on a lower QoS thread running at Utility quality-of-service class. Investigate ways to avoid priority inversions
+    t =    34.13s Waiting 10.0s for "My Files" NavigationBar to exist
+    t =    35.13s     Checking `Expect predicate `existsNoRetry == 1` for object "My Files" NavigationBar`
+    t =    35.13s         Checking existence of `"My Files" NavigationBar`
+    t =    35.62s Waiting 10.0s for "My Files" NavigationBar to exist
+    t =    36.65s     Checking `Expect predicate `existsNoRetry == 1` for object "My Files" NavigationBar`
+    t =    36.65s         Checking existence of `"My Files" NavigationBar`
+    t =    36.85s Waiting 10.0s for "explorer.items" CollectionView to exist
+    t =    37.87s     Checking `Expect predicate `existsNoRetry == 1` for object "explorer.items" CollectionView`
+    t =    37.87s         Checking existence of `"explorer.items" CollectionView`
+    t =    38.65s Checking existence of `"item.Documents" Any`
+    t =    40.91s Checking existence of `"explorer.items" CollectionView`
+    t =    42.29s Find the "explorer.items" CollectionView
+    t =    43.08s Find the Target Application 'local.personal.filemanager'
+    t =    43.54s Find the "item.Documents" Any
+    t =    45.10s Get number of matches for: Elements matching predicate '"place.trash" IN identifiers'
+    t =    45.83s Get number of matches for: Elements matching predicate '"place.settings" IN identifiers'
+    t =    46.52s Waiting 10.0s for "place.trash" Button to exist
+    t =    47.58s     Checking `Expect predicate `existsNoRetry == 1` for object "place.trash" Button`
+    t =    47.59s         Checking existence of `"place.trash" Button`
+    t =    48.39s Find the "place.trash" Button
+    t =    49.42s Find the Target Application 'local.personal.filemanager'
+    t =    49.71s Waiting 10.0s for "place.settings" Button to exist
+    t =    50.75s     Checking `Expect predicate `existsNoRetry == 1` for object "place.settings" Button`
+    t =    50.76s         Checking existence of `"place.settings" Button`
+    t =    52.26s Find the "place.settings" Button
+    t =    53.27s Find the Target Application 'local.personal.filemanager'
+    t =    53.52s Find the "place.trash" Button
+    t =    54.66s Find the "place.settings" Button
+    t =    56.12s Find the "explorer.items" CollectionView
+    t =    56.85s Find the Target Application 'local.personal.filemanager'
+    t =    57.09s Find the "My Files" NavigationBar
+    t =    57.45s Find the "item.Documents" Cell
+    t =    58.84s Find the "place.trash" Button
+    t =    59.81s Find the "place.trash" Button
+    t =    60.64s Find the "place.trash" Button
+    t =    61.29s Find the "place.settings" Button
+    t =    61.71s Find the "place.settings" Button
+    t =    62.71s Find the "place.settings" Button
+    t =    63.52s Find the "place.trash" Button
+    t =    64.32s Find the "place.settings" Button
+    t =    65.13s Find the "place.trash" Button
+    t =    65.95s Find the "place.settings" Button
+Root header AX flags: Recently Deleted=false, Settings=false
+    t =    67.17s Find the Target Application 'local.personal.filemanager'
+    t =    67.80s Added attachment named 'Root header before physically opening Recently Deleted'
+    t =    67.80s Find the Target Application 'local.personal.filemanager'
+    t =    68.01s Find the "place.trash" Button
+    t =    68.55s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (1111.0, 116.0)
+    t =    68.55s     Wait for local.personal.filemanager to idle
+    t =    68.55s     Find the Target Application 'local.personal.filemanager'
+    t =    68.76s     Check for interrupting elements affecting "File Manager" Application
+    t =    69.11s         Wait for com.apple.springboard to idle
+    t =    69.16s     Synthesize event
+    t =    69.18s         Find the Target Application 'local.personal.filemanager'
+    t =    69.38s         Find the Target Application 'local.personal.filemanager'
+    t =    69.59s         Find the Target Application 'local.personal.filemanager'
+    t =    70.10s     Wait for local.personal.filemanager to idle
+    t =    70.44s Waiting 10.0s for "Recently Deleted" NavigationBar to exist
+    t =    71.47s     Checking `Expect predicate `existsNoRetry == 1` for object "Recently Deleted" NavigationBar`
+    t =    71.47s         Checking existence of `"Recently Deleted" NavigationBar`
+    t =    71.64s Waiting 10.0s for "item.Old 1.jpg" Any to exist
+    t =    72.68s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Old 1.jpg" Any`
+    t =    72.69s         Checking existence of `"item.Old 1.jpg" Any`
+    t =    73.24s Get number of matches for: Elements matching predicate '"trash.empty" IN identifiers'
+    t =    73.58s Find the "trash.empty" Button
+    t =    73.91s Find the "trash.empty" Button
+    t =    74.23s Find the "trash.empty" Button
+    t =    74.67s Find the "explorer.items" CollectionView
+    t =    74.97s Find the Target Application 'local.personal.filemanager'
+    t =    75.20s Find the "trash.empty" Button
+Recently Deleted Empty: AX frame=(1093.0, 94.0, 101.0, 44.0), AX isHittable=false, tested target=(1093.0, 94.0, 101.0, 44.0)
+    t =    75.69s Find the "Recently Deleted" NavigationBar
+    t =    75.86s Find the "item.Old 1.jpg" Any
+    t =    76.46s Get number of matches for: Elements matching predicate '"Empty Recently Deleted?" IN identifiers'
+    t =    76.75s Find the Target Application 'local.personal.filemanager'
+    t =    77.40s Added attachment named 'Recently Deleted Empty before physical upper-edge touch'
+    t =    77.41s Find the Target Application 'local.personal.filemanager'
+    t =    77.60s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (1143.5, 95.0)
+    t =    77.60s     Wait for local.personal.filemanager to idle
+    t =    77.61s     Find the Target Application 'local.personal.filemanager'
+    t =    77.82s     Check for interrupting elements affecting "File Manager" Application
+    t =    78.02s         Wait for com.apple.springboard to idle
+    t =    78.06s     Synthesize event
+    t =    78.07s         Find the Target Application 'local.personal.filemanager'
+    t =    78.27s         Find the Target Application 'local.personal.filemanager'
+    t =    78.45s         Find the Target Application 'local.personal.filemanager'
+    t =    78.99s     Wait for local.personal.filemanager to idle
+    t =    79.21s Waiting 8.0s for "Empty Recently Deleted?" Alert to exist
+    t =    80.25s     Checking `Expect predicate `existsNoRetry == 1` for object "Empty Recently Deleted?" Alert`
+    t =    80.25s         Checking existence of `"Empty Recently Deleted?" Alert`
+    t =    80.29s Get number of matches for: Elements matching predicate '"Empty Recently Deleted?" IN identifiers'
+    t =    80.56s Waiting 10.0s for "Cancel" Button to exist
+    t =    81.58s     Checking `Expect predicate `existsNoRetry == 1` for object "Cancel" Button`
+    t =    81.58s         Checking existence of `"Cancel" Button`
+    t =    81.63s Find the "Cancel" Button
+    t =    81.68s Find the Target Application 'local.personal.filemanager'
+    t =    81.96s Find the "Cancel" Button
+    t =    82.03s Find the "Cancel" Button
+    t =    82.12s Find the "Cancel" Button
+    t =    82.17s Find the "Cancel" Button
+    t =    82.23s Find the "Cancel" Button
+    t =    82.31s Find the "Cancel" Button
+    t =    82.46s Waiting 10.0s for "Empty Recently Deleted" Button to exist
+    t =    83.47s     Checking `Expect predicate `existsNoRetry == 1` for object "Empty Recently Deleted" Button`
+    t =    83.47s         Checking existence of `"Empty Recently Deleted" Button`
+    t =    83.57s Find the "Empty Recently Deleted" Button
+    t =    83.68s Find the Target Application 'local.personal.filemanager'
+    t =    83.90s Find the "Empty Recently Deleted" Button
+    t =    83.97s Find the "Empty Recently Deleted" Button
+    t =    84.04s Find the "Empty Recently Deleted" Button
+    t =    84.12s Find the "Empty Recently Deleted" Button
+    t =    84.21s Find the "Empty Recently Deleted" Button
+    t =    84.29s Find the "Empty Recently Deleted" Button
+    t =    84.39s Find the "Cancel" Button
+    t =    84.51s Find the "Empty Recently Deleted" Button
+    t =    84.68s Find the Target Application 'local.personal.filemanager'
+    t =    85.35s Added attachment named 'Recently Deleted destructive confirmation'
+    t =    85.35s Waiting 10.0s for "Cancel" Button to exist
+    t =    86.41s     Checking `Expect predicate `existsNoRetry == 1` for object "Cancel" Button`
+    t =    86.41s         Checking existence of `"Cancel" Button`
+    t =    86.46s Find the "Cancel" Button
+    t =    86.54s Find the Target Application 'local.personal.filemanager'
+    t =    86.83s Find the "Cancel" Button
+    t =    86.89s Find the "Cancel" Button
+    t =    86.97s Find the "Cancel" Button
+    t =    87.10s Find the "Cancel" Button
+    t =    87.33s Find the "Cancel" Button
+    t =    87.46s Find the "Cancel" Button
+    t =    87.67s Find the Target Application 'local.personal.filemanager'
+    t =    87.99s Find the "Cancel" Button
+    t =    88.07s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 507.0)
+    t =    88.07s     Wait for local.personal.filemanager to idle
+    t =    88.08s     Find the Target Application 'local.personal.filemanager'
+    t =    88.43s     Check for interrupting elements affecting "File Manager" Application
+    t =    88.79s         Wait for com.apple.springboard to idle
+    t =    88.84s     Synthesize event
+    t =    88.86s         Find the Target Application 'local.personal.filemanager'
+    t =    89.14s         Find the Target Application 'local.personal.filemanager'
+    t =    89.42s         Find the Target Application 'local.personal.filemanager'
+    t =    90.16s     Wait for local.personal.filemanager to idle
+    t =    90.80s Waiting 8.0s for "Empty Recently Deleted?" Alert to not exist
+    t =    91.83s     Checking `Expect predicate `existsNoRetry == 0` for object "Empty Recently Deleted?" Alert`
+    t =    91.83s         Checking existence of `"Empty Recently Deleted?" Alert`
+    t =    92.86s Checking existence of `"item.Old 1.jpg" Any`
+    t =    95.03s Checking existence of `"item.Old 2.jpg" Any`
+    t =    97.06s Checking existence of `"item.Old 3.jpg" Any`
+    t =    98.66s Waiting 10.0s for "explorer.select" Button to exist
+    t =    99.69s     Checking `Expect predicate `existsNoRetry == 1` for object "explorer.select" Button`
+    t =    99.69s         Checking existence of `"explorer.select" Button`
+    t =   100.09s Find the "explorer.select" Button
+    t =   100.59s Find the Target Application 'local.personal.filemanager'
+    t =   100.86s Find the "explorer.select" Button
+    t =   101.13s Find the "explorer.select" Button
+    t =   101.45s Find the "explorer.select" Button
+    t =   101.76s Find the "explorer.select" Button
+    t =   102.07s Find the "explorer.select" Button
+    t =   102.68s Checking existence of `"explorer.items" CollectionView`
+    t =   103.28s Get all elements bound by index for: Descendants matching type NavigationBar
+    t =   103.71s Checking existence of `"explorer.select" Button`
+    t =   104.53s Checking existence of `NavigationBar (Element at index 0)`
+    t =   105.12s Find the "explorer.select" Button
+    t =   105.75s Find the Target Application 'local.personal.filemanager'
+    t =   105.96s Find the NavigationBar (Element at index 0)
+    t =   106.23s Checking existence of `"explorer.select" Button`
+    t =   106.71s Checking existence of `"Recently Deleted" NavigationBar`
+    t =   107.01s Find the "explorer.select" Button
+    t =   107.61s Find the Target Application 'local.personal.filemanager'
+    t =   107.80s Find the "Recently Deleted" NavigationBar
+    t =   108.04s Find the "explorer.select" Button
+    t =   108.55s Find the "explorer.select" Button
+    t =   109.16s Find the "explorer.select" Button
+    t =   109.48s Find the "explorer.select" Button
+    t =   109.81s Find the "explorer.select" Button
+Explorer toolbar explorer.select [Select] AX isHittable=false, frame=(1030.5, 36.0, 40.0, 36.0)
+    t =   110.23s Find the "Recently Deleted" NavigationBar
+    t =   110.45s Getting device orientation
+    t =   110.53s Find the Target Application 'local.personal.filemanager'
+    t =   111.17s Added attachment named 'Explorer toolbar AX differs Recently Deleted UIDeviceOrientation(rawValue: 3)'
+    t =   111.18s Requesting snapshot of accessibility hierarchy for app with pid 40935
+    t =   112.09s Requesting snapshot of accessibility hierarchy for app with pid 40935
+    t =   112.54s Added attachment named 'Explorer toolbar AX differs Recently Deleted UIDeviceOrientation(rawValue: 3) - AX hierarchy and frames'
+    t =   112.54s Find the Target Application 'local.personal.filemanager'
+    t =   112.74s Find the "explorer.select" Button
+    t =   113.24s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (1050.5, 54.0)
+    t =   113.24s     Wait for local.personal.filemanager to idle
+    t =   113.25s     Find the Target Application 'local.personal.filemanager'
+    t =   113.49s     Check for interrupting elements affecting "File Manager" Application
+    t =   113.85s         Wait for com.apple.springboard to idle
+    t =   113.94s     Synthesize event
+    t =   113.95s         Find the Target Application 'local.personal.filemanager'
+    t =   114.24s         Find the Target Application 'local.personal.filemanager'
+    t =   114.61s         Find the Target Application 'local.personal.filemanager'
+    t =   115.14s     Wait for local.personal.filemanager to idle
+    t =   116.21s Waiting 10.0s for "explorer.items" CollectionView to exist
+    t =   117.23s     Checking `Expect predicate `existsNoRetry == 1` for object "explorer.items" CollectionView`
+    t =   117.23s         Checking existence of `"explorer.items" CollectionView`
+    t =   117.81s Checking existence of `"item.Old 1.jpg" Any`
+    t =   118.65s Checking existence of `"explorer.items" CollectionView`
+    t =   119.24s Find the "explorer.items" CollectionView
+    t =   119.73s Find the Target Application 'local.personal.filemanager'
+    t =   119.86s Find the "item.Old 1.jpg" Any
+    t =   120.89s Waiting 10.0s for "item.Old 1.jpg" Cell to exist
+    t =   121.92s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Old 1.jpg" Cell`
+    t =   121.92s         Checking existence of `"item.Old 1.jpg" Cell`
+    t =   122.57s Find the "item.Old 1.jpg" Cell
+    t =   123.45s Find the Target Application 'local.personal.filemanager'
+    t =   123.58s Find the "item.Old 1.jpg" Cell
+    t =   124.22s Find the "item.Old 1.jpg" Cell
+    t =   125.01s Find the "item.Old 1.jpg" Cell
+    t =   126.17s Find the "explorer.items" CollectionView
+    t =   126.58s Find the Target Application 'local.personal.filemanager'
+    t =   126.73s Find the "item.Old 1.jpg" Cell
+    t =   127.45s Find the "item.Old 1.jpg" Cell
+Explorer native row item.Old 1.jpg AX isHittable=false, frame=(20.0, 260.0, 1170.0, 56.0)
+    t =   128.11s Find the Target Application 'local.personal.filemanager'
+    t =   128.29s Find the "item.Old 1.jpg" Cell
+    t =   128.81s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 288.0)
+    t =   128.81s     Wait for local.personal.filemanager to idle
+    t =   128.82s     Find the Target Application 'local.personal.filemanager'
+    t =   128.99s     Check for interrupting elements affecting "File Manager" Application
+    t =   129.12s         Wait for com.apple.springboard to idle
+    t =   129.16s     Synthesize event
+    t =   129.16s         Find the Target Application 'local.personal.filemanager'
+    t =   129.28s         Find the Target Application 'local.personal.filemanager'
+    t =   129.45s         Find the Target Application 'local.personal.filemanager'
+    t =   129.98s     Wait for local.personal.filemanager to idle
+    t =   130.24s Waiting 8.0s for "1 Selected" StaticText to exist
+    t =   131.30s     Checking `Expect predicate `existsNoRetry == 1` for object "1 Selected" StaticText`
+    t =   131.30s         Checking existence of `"1 Selected" StaticText`
+    t =   131.48s Waiting 10.0s for Button (First Match) to exist
+    t =   132.53s     Checking `Expect predicate `existsNoRetry == 1` for object Button (First Match)`
+    t =   132.54s         Checking existence of `Button (First Match)`
+    t =   132.76s Get number of matches for: Elements matching predicate 'label == "Restore"'
+    t =   132.93s Find the Button (First Match)
+    t =   133.18s Waiting 10.0s for Button (First Match) to exist
+    t =   134.20s     Checking `Expect predicate `existsNoRetry == 1` for object Button (First Match)`
+    t =   134.20s         Checking existence of `Button (First Match)`
+    t =   134.44s Get number of matches for: Elements matching predicate 'label == "Delete Permanently"'
+    t =   134.61s Find the Button (First Match)
+    t =   134.84s Waiting 10.0s for Button (First Match) to exist
+    t =   135.89s     Checking `Expect predicate `existsNoRetry == 1` for object Button (First Match)`
+    t =   135.89s         Checking existence of `Button (First Match)`
+    t =   136.28s Get number of matches for: Elements matching predicate 'label == "More"'
+    t =   136.41s Find the Button (First Match)
+    t =   136.85s Find the "arrow.uturn.backward" Button
+    t =   137.24s Find the "trash.slash" Button
+    t =   137.55s Find the "More" Button
+    t =   137.91s Find the Target Application 'local.personal.filemanager'
+    t =   138.01s Find the "item.Old 3.jpg" Any
+    t =   138.85s Find the "arrow.uturn.backward" Button
+    t =   139.15s Find the "arrow.uturn.backward" Button
+Trash selection action Restore: frame=(565.0, 756.0, 44.0, 44.0), AX isHittable=false
+    t =   139.56s Find the "trash.slash" Button
+    t =   140.02s Find the "trash.slash" Button
+Trash selection action Delete Permanently: frame=(613.0, 756.0, 44.0, 44.0), AX isHittable=false
+    t =   140.74s Find the "More" Button
+    t =   141.29s Find the "More" Button
+Trash selection action More: frame=(661.0, 756.0, 44.0, 44.0), AX isHittable=false
+    t =   141.85s Find the Target Application 'local.personal.filemanager'
+    t =   142.33s Added attachment named 'Actual trash selection bar before physical Restore edge touch'
+    t =   142.34s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (587.0, 799.0)
+    t =   142.34s     Wait for local.personal.filemanager to idle
+    t =   142.34s     Find the Target Application 'local.personal.filemanager'
+    t =   142.51s     Check for interrupting elements affecting "File Manager" Application
+    t =   142.68s         Wait for com.apple.springboard to idle
+    t =   142.72s     Synthesize event
+    t =   142.73s         Find the Target Application 'local.personal.filemanager'
+    t =   142.84s         Find the Target Application 'local.personal.filemanager'
+    t =   143.00s         Find the Target Application 'local.personal.filemanager'
+    t =   143.42s     Wait for local.personal.filemanager to idle
+    t =   143.43s Waiting 12.0s for "item.Old 1.jpg" Any to not exist
+    t =   144.46s     Checking `Expect predicate `existsNoRetry == 0` for object "item.Old 1.jpg" Any`
+    t =   144.46s         Checking existence of `"item.Old 1.jpg" Any`
+    t =   147.54s Checking existence of `"item.Old 2.jpg" Any`
+    t =   148.85s Checking existence of `"item.Old 3.jpg" Any`
+    t =   150.18s Checking existence of `"explorer.done" Button`
+    t =   151.40s Waiting 10.0s for "Parent folder" Button to exist
+    t =   152.43s     Checking `Expect predicate `existsNoRetry == 1` for object "Parent folder" Button`
+    t =   152.44s         Checking existence of `"Parent folder" Button`
+    t =   152.71s Find the "Parent folder" Button
+    t =   153.00s Find the Target Application 'local.personal.filemanager'
+    t =   153.23s Find the "Parent folder" Button
+    t =   153.44s Find the "Parent folder" Button
+    t =   153.65s Find the "Parent folder" Button
+    t =   153.85s Find the "Parent folder" Button
+    t =   154.07s Find the "Parent folder" Button
+    t =   154.31s Checking existence of `"explorer.items" CollectionView`
+    t =   154.59s Get all elements bound by index for: Descendants matching type NavigationBar
+    t =   154.92s Checking existence of `"Parent folder" Button`
+    t =   155.27s Checking existence of `NavigationBar (Element at index 0)`
+    t =   156.11s Find the "Parent folder" Button
+    t =   156.60s Find the Target Application 'local.personal.filemanager'
+    t =   156.85s Find the NavigationBar (Element at index 0)
+    t =   157.07s Checking existence of `"Parent folder" Button`
+    t =   157.37s Checking existence of `"Recently Deleted" NavigationBar`
+    t =   157.66s Find the "Parent folder" Button
+    t =   157.94s Find the Target Application 'local.personal.filemanager'
+    t =   158.20s Find the "Recently Deleted" NavigationBar
+    t =   158.62s Find the "Parent folder" Button
+    t =   159.08s Find the "Parent folder" Button
+    t =   159.54s Find the "Parent folder" Button
+    t =   159.95s Find the "Parent folder" Button
+    t =   160.46s Find the "Parent folder" Button
+Explorer toolbar Parent folder [Parent Folder] AX isHittable=false, frame=(70.0, 36.0, 36.0, 36.0)
+    t =   160.99s Find the "Recently Deleted" NavigationBar
+    t =   161.41s Getting device orientation
+    t =   161.42s Find the Target Application 'local.personal.filemanager'
+    t =   161.73s Find the "Parent folder" Button
+    t =   162.36s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (88.0, 54.0)
+    t =   162.36s     Wait for local.personal.filemanager to idle
+    t =   162.37s     Find the Target Application 'local.personal.filemanager'
+    t =   162.66s     Check for interrupting elements affecting "File Manager" Application
+    t =   162.98s         Wait for com.apple.springboard to idle
+    t =   163.03s     Synthesize event
+    t =   163.04s         Find the Target Application 'local.personal.filemanager'
+    t =   163.26s         Find the Target Application 'local.personal.filemanager'
+    t =   163.52s         Find the Target Application 'local.personal.filemanager'
+    t =   164.07s     Wait for local.personal.filemanager to idle
+    t =   164.26s Waiting 10.0s for "My Files" NavigationBar to exist
+    t =   165.26s     Checking `Expect predicate `existsNoRetry == 1` for object "My Files" NavigationBar`
+    t =   165.26s         Checking existence of `"My Files" NavigationBar`
+    t =   165.44s Waiting 10.0s for "explorer.items" CollectionView to exist
+    t =   166.47s     Checking `Expect predicate `existsNoRetry == 1` for object "explorer.items" CollectionView`
+    t =   166.48s         Checking existence of `"explorer.items" CollectionView`
+    t =   166.72s Checking existence of `"item.Archive" Any`
+    t =   167.55s Checking existence of `"explorer.items" CollectionView`
+    t =   167.90s Find the "explorer.items" CollectionView
+    t =   168.20s Find the Target Application 'local.personal.filemanager'
+    t =   168.49s Find the "item.Archive" Any
+    t =   169.31s Waiting 10.0s for "item.Archive" Cell to exist
+    t =   170.34s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Archive" Cell`
+    t =   170.34s         Checking existence of `"item.Archive" Cell`
+    t =   170.69s Find the "item.Archive" Cell
+    t =   171.04s Find the Target Application 'local.personal.filemanager'
+    t =   171.18s Find the "item.Archive" Cell
+    t =   171.58s Find the "item.Archive" Cell
+    t =   172.09s Find the "item.Archive" Cell
+    t =   172.75s Find the "explorer.items" CollectionView
+    t =   173.04s Find the Target Application 'local.personal.filemanager'
+    t =   173.19s Find the "item.Archive" Cell
+    t =   173.56s Find the "item.Archive" Cell
+Explorer native row item.Archive AX isHittable=false, frame=(20.0, 450.0, 1170.0, 56.0)
+    t =   174.11s Find the Target Application 'local.personal.filemanager'
+    t =   174.29s Find the "item.Archive" Cell
+    t =   174.68s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 478.0)
+    t =   174.68s     Wait for local.personal.filemanager to idle
+    t =   174.69s     Find the Target Application 'local.personal.filemanager'
+    t =   174.86s     Check for interrupting elements affecting "File Manager" Application
+    t =   175.12s         Wait for com.apple.springboard to idle
+    t =   175.17s     Synthesize event
+    t =   175.18s         Find the Target Application 'local.personal.filemanager'
+    t =   175.42s         Find the Target Application 'local.personal.filemanager'
+    t =   175.69s         Find the Target Application 'local.personal.filemanager'
+    t =   176.22s     Wait for local.personal.filemanager to idle
+    t =   176.41s Waiting 10.0s for "Archive" NavigationBar to exist
+    t =   177.43s     Checking `Expect predicate `existsNoRetry == 1` for object "Archive" NavigationBar`
+    t =   177.44s         Checking existence of `"Archive" NavigationBar`
+    t =   177.73s Waiting 10.0s for "item.Old 1.jpg" Any to exist
+    t =   178.75s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Old 1.jpg" Any`
+    t =   178.75s         Checking existence of `"item.Old 1.jpg" Any`
+    t =   179.49s Checking existence of `"item.Old 2.jpg" Any`
+    t =   180.65s Checking existence of `"item.Old 3.jpg" Any`
+    t =   181.86s Tear Down
+    t =   181.86s     Terminate local.personal.filemanager:40935
+    t =   182.90s     Setting device orientation to Landscape Left
+    t =   182.92s         Wait for com.apple.springboard to idle
+2026-12-31 09:34:47.364 xcodebuild[38940:694713] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:34:47.415 xcodebuild[38940:694713] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:34:47.426 xcodebuild[38940:694713] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+Test Case '-[FileManagerUITests.ExplorerControlDesignUITests testTrashConfirmationCancelThenRestoreViaSelectionBarKeepsOtherRows]' passed (183.286 seconds).
+Test Suite 'ExplorerControlDesignUITests' passed at 2026-12-31 09:34:47.701.
+	 Executed 1 test, with 0 failures (0 unexpected) in 183.286 (183.348) seconds
+Test Suite 'FileManagerUITests.xctest' passed at 2026-12-31 09:34:47.702.
+	 Executed 1 test, with 0 failures (0 unexpected) in 183.286 (183.349) seconds
+Test Suite 'Selected tests' passed at 2026-12-31 09:34:47.702.
+	 Executed 1 test, with 0 failures (0 unexpected) in 183.286 (183.351) seconds
+2026-12-31 09:34:47.959 xcodebuild[38940:694713] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:34:47.960 xcodebuild[38940:694713] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:34:47.960 xcodebuild[38940:694713] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:34:48.408 xcodebuild[38940:694713] [MT] IDETestOperationsObserverDebug: 207.681 elapsed -- Testing started completed.
+2026-12-31 09:34:48.408 xcodebuild[38940:694713] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2026-12-31 09:34:48.408 xcodebuild[38940:694713] [MT] IDETestOperationsObserverDebug: 207.681 sec, +207.681 sec -- end
+
+Test session results, code coverage, and logs:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+** TEST EXECUTE SUCCEEDED **
+
+Testing started

@@ -1,0 +1,62 @@
+[
+  {
+    "attachments" : [
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "3CDD4513-2AB2-4B3E-88C4-FD970BB1AEA8.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Actual trash selection bar before physical Restore edge touch_0_69FC9ABD-6009-40AC-874E-AE477E9BDEB1.png",
+        "timestamp" : 1798709646.688
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "A7169B06-38BC-46E6-9B2C-8EBF603D07FF.txt",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Explorer toolbar AX differs Recently Deleted UIDeviceOrientation(rawValue 3) - AX hierarchy and frames_0_0A346426-9560-4D2A-9194-D2939B6ED1E1.txt",
+        "timestamp" : 1798709616.896
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "D23344A2-A66A-414B-A16A-846BD5D1C06A.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Explorer toolbar AX differs Recently Deleted UIDeviceOrientation(rawValue 3)_0_B4855EC7-056A-43CA-B47C-F6752710DDB0.png",
+        "timestamp" : 1798709615.522
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "71839494-22B3-47E2-8A10-6005AEF6E53B.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Recently Deleted destructive confirmation_0_F4606CA8-830F-434B-A5D6-DB5D3C69D8FB.png",
+        "timestamp" : 1798709589.7
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "25DC5CF6-E43D-4E2D-A0DD-364D70797AC3.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Recently Deleted Empty before physical upper-edge touch_0_BCA9D883-B136-4087-8D70-F234183185FC.png",
+        "timestamp" : 1798709581.755
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "1200282E-A8BF-4A00-B316-C9A7FC39756E.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Root header before physically opening Recently Deleted_0_75A607C4-FEF4-467F-939C-6918809C77E2.png",
+        "timestamp" : 1798709572.152
+      }
+    ],
+    "testIdentifier" : "ExplorerControlDesignUITests/testTrashConfirmationCancelThenRestoreViaSelectionBarKeepsOtherRows()",
+    "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/ExplorerControlDesignUITests/testTrashConfirmationCancelThenRestoreViaSelectionBarKeepsOtherRows"
+  }
+]
