@@ -1,0 +1,788 @@
+Command line invocation:
+    /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/xcodebuild test-without-building -xctestrun build/TestDerivedData/Build/Products/FileManager_iphonesimulator27.1-arm64.xctestrun -destination "platform=iOS Simulator,id=AFB5081C-5C5C-4641-9D87-655A12D168E5" -resultBundlePath build/Tour.xcresult -parallel-testing-enabled NO -collect-test-diagnostics never -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 600 "-only-testing:FileManagerUITests/ShellUITests/testPlacesAndBrowserButtonReplaceTheSidebar"
+
+Writing result bundle at path:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+2026-12-31 09:34:48.806 xcodebuild[92279:1211486] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:35:02.678113+0000 FileManagerUITests-Runner[92543:1212159] [Default] Running tests...
+2026-12-31 09:35:02.810134+0000 FileManagerUITests-Runner[92543:1212159] [UIKit App Config] Update the Info.plist: Launch screens will soon be required.
+    t =      nans Interface orientation changed to Landscape Right
+Test Suite 'Selected tests' started at 2026-12-31 09:35:10.864.
+Test Suite 'FileManagerUITests.xctest' started at 2026-12-31 09:35:10.866.
+Test Suite 'ShellUITests' started at 2026-12-31 09:35:10.867.
+Test Case '-[FileManagerUITests.ShellUITests testPlacesAndBrowserButtonReplaceTheSidebar]' started.
+    t =     0.03s Start Test at 2026-12-31 09:35:10.894
+    t =     0.09s Set Up
+    t =     0.09s Open local.personal.filemanager
+    t =     0.10s     Launch local.personal.filemanager
+2026-12-31 09:35:11.974 xcodebuild[92279:1211486] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+2026-12-31 09:35:11.974 xcodebuild[92279:1211486] [MT] IDELaunchParametersSnapshot: no debugger version
+objc[92543]: Class UIAccessibilityLoaderWebShared is implemented in both /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebKit.axbundle/WebKit (0x10665c398) and /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebCore.axbundle/WebCore (0x106750310). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+2026-12-31 09:35:12.065 xcodebuild[92279:1211486] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+    t =    18.89s         Setting up automation session
+    t =    24.71s         Wait for local.personal.filemanager to idle
+    t =    30.01s Waiting 15.0s for "item.Projects" Any to exist
+    t =    31.03s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Projects" Any`
+    t =    31.03s         Checking existence of `"item.Projects" Any`
+    t =    32.71s Tap "explorer.view" Button
+    t =    32.71s     Wait for local.personal.filemanager to idle
+    t =    32.72s     Find the "explorer.view" Button
+    t =    33.15s     Check for interrupting elements affecting "explorer.view" Button
+    t =    33.44s         Wait for com.apple.springboard to idle
+    t =    33.49s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    33.49s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    33.50s     Synthesize event
+    t =    33.55s         Scroll element to visible
+    t =    33.55s         Find the "explorer.view" Button
+    t =    33.90s         Computed hit point {-1, -1} after scrolling to visible
+    t =    34.21s     Wait for local.personal.filemanager to idle
+    t =    37.16s Waiting 5.0s for Button (First Match) to exist
+    t =    38.23s     Checking `Expect predicate `existsNoRetry == 1` for object Button (First Match)`
+    t =    38.23s         Checking existence of `Button (First Match)`
+    t =    39.47s Tap Button (First Match)
+    t =    39.47s     Wait for local.personal.filemanager to idle
+    t =    39.48s     Find the Button (First Match)
+    t =    40.39s     Check for interrupting elements affecting "Icons" Button
+    t =    40.61s         Wait for com.apple.springboard to idle
+    t =    40.64s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    40.64s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    40.65s     Synthesize event
+    t =    40.97s     Wait for local.personal.filemanager to idle
+    t =    42.28s Tap Target Application 'local.personal.filemanager'[0.50, 0.95]
+    t =    42.28s     Wait for local.personal.filemanager to idle
+    t =    42.40s     Find the Target Application 'local.personal.filemanager'
+    t =    42.73s     Check for interrupting elements affecting "File Manager" Application
+    t =    43.01s         Wait for com.apple.springboard to idle
+    t =    43.07s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    43.07s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    43.08s     Synthesize event
+    t =    43.08s         Find the Target Application 'local.personal.filemanager'
+    t =    43.29s         Find the Target Application 'local.personal.filemanager'
+    t =    43.50s         Find the Target Application 'local.personal.filemanager'
+    t =    43.97s     Wait for local.personal.filemanager to idle
+    t =    45.33s Waiting 5.0s for "place.trash" Any to exist
+    t =    46.36s     Checking `Expect predicate `existsNoRetry == 1` for object "place.trash" Any`
+    t =    46.36s         Checking existence of `"place.trash" Any`
+    t =    46.89s Checking existence of `"place.settings" Any`
+    t =    47.46s Find the "place.trash" Any
+    t =    47.97s Find the "item.Projects" Any
+    t =    48.34s Find the "place.settings" Any
+    t =    48.80s Find the "item.Projects" Cell
+    t =    49.82s Added attachment named 'My Files in Icons view'
+    t =    49.83s Tap "explorer.view" Button
+    t =    49.83s     Wait for local.personal.filemanager to idle
+    t =    49.84s     Find the "explorer.view" Button
+    t =    50.21s     Check for interrupting elements affecting "explorer.view" Button
+    t =    50.47s         Wait for com.apple.springboard to idle
+    t =    50.52s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    50.52s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    50.53s     Synthesize event
+    t =    50.59s         Scroll element to visible
+    t =    50.59s         Find the "explorer.view" Button
+    t =    50.88s         Computed hit point {-1, -1} after scrolling to visible
+    t =    51.20s     Wait for local.personal.filemanager to idle
+    t =    53.06s Waiting 5.0s for Button (First Match) to exist
+    t =    54.08s     Checking `Expect predicate `existsNoRetry == 1` for object Button (First Match)`
+    t =    54.08s         Checking existence of `Button (First Match)`
+    t =    55.55s Tap Button (First Match)
+    t =    55.55s     Wait for local.personal.filemanager to idle
+    t =    55.55s     Find the Button (First Match)
+    t =    56.94s     Check for interrupting elements affecting "List" Button
+    t =    57.15s         Wait for com.apple.springboard to idle
+    t =    57.20s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    57.20s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    57.21s     Synthesize event
+    t =    57.53s     Wait for local.personal.filemanager to idle
+    t =    58.58s Tap Target Application 'local.personal.filemanager'[0.50, 0.95]
+    t =    58.58s     Wait for local.personal.filemanager to idle
+    t =    58.59s     Find the Target Application 'local.personal.filemanager'
+    t =    58.88s     Check for interrupting elements affecting "File Manager" Application
+    t =    59.10s         Wait for com.apple.springboard to idle
+    t =    59.15s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    59.15s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    59.16s     Synthesize event
+    t =    59.16s         Find the Target Application 'local.personal.filemanager'
+    t =    59.31s         Find the Target Application 'local.personal.filemanager'
+    t =    59.48s         Find the Target Application 'local.personal.filemanager'
+    t =    59.97s     Wait for local.personal.filemanager to idle
+    t =    61.37s Waiting 5.0s for "place.trash" Button to exist
+    t =    62.43s     Checking `Expect predicate `existsNoRetry == 1` for object "place.trash" Button`
+    t =    62.43s         Checking existence of `"place.trash" Button`
+    t =    63.08s Checking existence of `"place.settings" Button`
+    t =    63.59s Find the "place.trash" Button
+    t =    64.04s Find the "item.Projects" Cell
+    t =    64.50s Find the "place.settings" Button
+    t =    65.08s Find the "item.Projects" Cell
+    t =    65.83s Added attachment named 'My Files in List view'
+    t =    65.85s Tap "explorer.view" Button
+    t =    65.85s     Wait for local.personal.filemanager to idle
+    t =    65.85s     Find the "explorer.view" Button
+    t =    66.08s     Check for interrupting elements affecting "explorer.view" Button
+    t =    66.30s         Wait for com.apple.springboard to idle
+    t =    66.35s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    66.36s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    66.37s     Synthesize event
+    t =    66.41s         Scroll element to visible
+    t =    66.41s         Find the "explorer.view" Button
+    t =    66.67s         Computed hit point {-1, -1} after scrolling to visible
+    t =    66.98s     Wait for local.personal.filemanager to idle
+    t =    68.56s Waiting 5.0s for Button (First Match) to exist
+    t =    69.56s     Checking `Expect predicate `existsNoRetry == 1` for object Button (First Match)`
+    t =    69.56s         Checking existence of `Button (First Match)`
+    t =    70.57s Tap Button (First Match)
+    t =    70.57s     Wait for local.personal.filemanager to idle
+    t =    70.58s     Find the Button (First Match)
+    t =    71.35s     Check for interrupting elements affecting "Icons" Button
+    t =    71.56s         Wait for com.apple.springboard to idle
+    t =    71.60s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    71.60s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    71.61s     Synthesize event
+    t =    71.94s     Wait for local.personal.filemanager to idle
+    t =    73.04s Tap Target Application 'local.personal.filemanager'[0.50, 0.95]
+    t =    73.04s     Wait for local.personal.filemanager to idle
+    t =    73.05s     Find the Target Application 'local.personal.filemanager'
+    t =    73.31s     Check for interrupting elements affecting "File Manager" Application
+    t =    73.52s         Wait for com.apple.springboard to idle
+    t =    73.57s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    73.57s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    73.58s     Synthesize event
+    t =    73.59s         Find the Target Application 'local.personal.filemanager'
+    t =    73.76s         Find the Target Application 'local.personal.filemanager'
+    t =    73.95s         Find the Target Application 'local.personal.filemanager'
+    t =    74.42s     Wait for local.personal.filemanager to idle
+    t =    75.82s Tap "place.trash" Button
+    t =    75.82s     Wait for local.personal.filemanager to idle
+    t =    75.86s     Find the "place.trash" Button
+    t =    76.29s     Check for interrupting elements affecting "place.trash" Button
+    t =    76.45s         Wait for com.apple.springboard to idle
+    t =    76.50s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    76.50s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    76.59s     Synthesize event
+    t =    76.63s         Scroll element to visible
+    t =    76.63s                 Retrying failed scroll-to-visible with containing cell Cell
+    t =    76.63s         Find the "place.trash" Button
+    t =    77.18s         Computed hit point {-1, -1} after scrolling to visible
+    t =    77.56s     Wait for local.personal.filemanager to idle
+    t =    77.66s Waiting 5.0s for "Recently Deleted" NavigationBar to exist
+    t =    78.68s     Checking `Expect predicate `existsNoRetry == 1` for object "Recently Deleted" NavigationBar`
+    t =    78.68s         Checking existence of `"Recently Deleted" NavigationBar`
+    t =    78.93s Tap "Parent folder" Button
+    t =    78.93s     Wait for local.personal.filemanager to idle
+    t =    78.93s     Find the "Parent folder" Button
+    t =    79.13s     Check for interrupting elements affecting "Parent folder" Button
+    t =    79.30s         Wait for com.apple.springboard to idle
+    t =    79.34s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    79.34s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    79.35s     Synthesize event
+    t =    79.39s         Scroll element to visible
+    t =    79.39s         Find the "Parent folder" Button
+    t =    79.64s         Computed hit point {-1, -1} after scrolling to visible
+    t =    79.95s     Wait for local.personal.filemanager to idle
+    t =    80.01s Waiting 5.0s for "place.trash" Button to exist
+    t =    81.03s     Checking `Expect predicate `existsNoRetry == 1` for object "place.trash" Button`
+    t =    81.03s         Checking existence of `"place.trash" Button`
+    t =    81.63s Tap "place.settings" Button
+    t =    81.63s     Wait for local.personal.filemanager to idle
+    t =    81.64s     Find the "place.settings" Button
+    t =    82.35s     Check for interrupting elements affecting "place.settings" Button
+    t =    82.71s         Wait for com.apple.springboard to idle
+    t =    82.77s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    82.77s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    83.19s     Synthesize event
+    t =    83.25s         Scroll element to visible
+    t =    83.25s                 Retrying failed scroll-to-visible with containing cell Cell
+    t =    83.25s         Find the "place.settings" Button
+    t =    84.42s         Computed hit point {-1, -1} after scrolling to visible
+    t =    84.90s     Wait for local.personal.filemanager to idle
+    t =    85.28s Waiting 5.0s for "Settings" NavigationBar to exist
+    t =    86.29s     Checking `Expect predicate `existsNoRetry == 1` for object "Settings" NavigationBar`
+    t =    86.29s         Checking existence of `"Settings" NavigationBar`
+    t =    86.89s Added attachment named 'Settings pushed over the explorer'
+    t =    86.89s Tap "page.back" Button
+    t =    86.89s     Wait for local.personal.filemanager to idle
+    t =    86.90s     Find the "page.back" Button
+    t =    87.00s     Check for interrupting elements affecting "page.back" Button
+    t =    87.15s         Wait for com.apple.springboard to idle
+    t =    87.19s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    87.19s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    87.20s     Synthesize event
+    t =    87.25s         Scroll element to visible
+    t =    87.25s         Find the "page.back" Button
+    t =    87.40s         Computed hit point {-1, -1} after scrolling to visible
+    t =    87.72s     Wait for local.personal.filemanager to idle
+    t =    88.28s Waiting 5.0s for "place.trash" Button to exist
+    t =    89.30s     Checking `Expect predicate `existsNoRetry == 1` for object "place.trash" Button`
+    t =    89.30s         Checking existence of `"place.trash" Button`
+    t =    90.47s Tap "explorer.browser" Button
+    t =    90.47s     Wait for local.personal.filemanager to idle
+    t =    90.48s     Find the "explorer.browser" Button
+    t =    90.72s     Check for interrupting elements affecting "explorer.browser" Button
+    t =    90.94s         Wait for com.apple.springboard to idle
+    t =    90.98s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    90.98s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    90.99s     Synthesize event
+    t =    91.30s     Wait for local.personal.filemanager to idle
+    t =    93.70s Waiting 10.0s for "browser.addressLabel" Any to exist
+    t =    94.75s     Checking `Expect predicate `existsNoRetry == 1` for object "browser.addressLabel" Any`
+    t =    94.75s         Checking existence of `"browser.addressLabel" Any`
+    t =    98.16s Added attachment named 'Browser with the Files button'
+    t =    98.17s Tap "browser.files" Button
+    t =    98.17s     Wait for local.personal.filemanager to idle
+    t =    98.18s     Find the "browser.files" Button
+    t =    98.37s     Check for interrupting elements affecting "browser.files" Button
+    t =    98.56s         Wait for com.apple.springboard to idle
+    t =    98.65s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    98.66s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    98.67s     Synthesize event
+    t =    99.12s     Wait for local.personal.filemanager to idle
+    t =   100.48s Waiting 5.0s for "place.trash" Button to exist
+    t =   101.48s     Checking `Expect predicate `existsNoRetry == 1` for object "place.trash" Button`
+    t =   101.48s         Checking existence of `"place.trash" Button`
+    t =   102.29s Checking existence of `"Parent folder" Button`
+    t =   102.55s Waiting 5.0s for "item.Projects" Any to exist
+    t =   103.56s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Projects" Any`
+    t =   103.56s         Checking existence of `"item.Projects" Any`
+    t =   104.48s Tap "item.Projects" Any
+    t =   104.48s     Wait for local.personal.filemanager to idle
+    t =   104.48s     Find the "item.Projects" Any
+    t =   105.37s     Check for interrupting elements affecting "item.Projects" Cell
+    t =   105.62s         Wait for com.apple.springboard to idle
+    t =   105.66s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   105.66s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   105.74s     Synthesize event
+    t =   105.81s         Scroll element to visible
+    t =   105.81s                 Retrying failed scroll-to-visible with containing cell Cell, {{908.5, 239.5}, {285.5, 334.0}}, identifier: 'item.Projects'
+    t =   105.81s         Find the "item.Projects" Cell
+    t =   106.37s         Computed hit point {-1, -1} after scrolling to visible
+    t =   106.76s     Wait for local.personal.filemanager to idle
+    t =   107.47s Checking existence of `"Parent folder" Button`
+    t =   107.80s Tap "Parent folder" Button
+    t =   107.80s     Wait for local.personal.filemanager to idle
+    t =   107.81s     Find the "Parent folder" Button
+    t =   108.10s     Check for interrupting elements affecting "Parent folder" Button
+    t =   108.31s         Wait for com.apple.springboard to idle
+    t =   108.36s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   108.37s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   108.38s     Synthesize event
+    t =   108.42s         Scroll element to visible
+    t =   108.43s         Find the "Parent folder" Button
+    t =   108.66s         Computed hit point {-1, -1} after scrolling to visible
+    t =   108.97s     Wait for local.personal.filemanager to idle
+    t =   109.06s Waiting 5.0s for "item.Pictures" Any to exist
+    t =   110.10s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Pictures" Any`
+    t =   110.10s         Checking existence of `"item.Pictures" Any`
+    t =   110.72s Tap "item.Pictures" Any
+    t =   110.72s     Wait for local.personal.filemanager to idle
+    t =   110.72s     Find the "item.Pictures" Any
+    t =   111.41s     Check for interrupting elements affecting "item.Pictures" Cell
+    t =   111.65s         Wait for com.apple.springboard to idle
+    t =   111.70s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   111.70s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   111.79s     Synthesize event
+    t =   111.84s         Scroll element to visible
+    t =   111.84s                 Retrying failed scroll-to-visible with containing cell Cell, {{611.0, 239.5}, {285.5, 334.0}}, identifier: 'item.Pictures'
+    t =   111.84s         Find the "item.Pictures" Cell
+    t =   112.68s         Computed hit point {-1, -1} after scrolling to visible
+    t =   113.09s     Wait for local.personal.filemanager to idle
+    t =   113.77s Checking existence of `"Parent folder" Button`
+    t =   114.17s Tap "Parent folder" Button
+    t =   114.17s     Wait for local.personal.filemanager to idle
+    t =   114.17s     Find the "Parent folder" Button
+    t =   114.54s     Check for interrupting elements affecting "Parent folder" Button
+    t =   114.87s         Wait for com.apple.springboard to idle
+    t =   114.92s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   114.92s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   114.93s     Synthesize event
+    t =   114.97s         Scroll element to visible
+    t =   114.98s         Find the "Parent folder" Button
+    t =   115.35s         Computed hit point {-1, -1} after scrolling to visible
+    t =   115.69s     Wait for local.personal.filemanager to idle
+    t =   115.75s Waiting 5.0s for "item.Documents" Any to exist
+    t =   116.78s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Documents" Any`
+    t =   116.78s         Checking existence of `"item.Documents" Any`
+    t =   117.67s Tap "item.Documents" Any
+    t =   117.67s     Wait for local.personal.filemanager to idle
+    t =   117.70s     Find the "item.Documents" Any
+    t =   118.60s     Check for interrupting elements affecting "item.Documents" Cell
+    t =   118.82s         Wait for com.apple.springboard to idle
+    t =   118.86s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   118.86s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   118.99s     Synthesize event
+    t =   119.06s         Scroll element to visible
+    t =   119.07s                 Retrying failed scroll-to-visible with containing cell Cell, {{16.0, 239.5}, {285.5, 334.0}}, identifier: 'item.Documents'
+    t =   119.07s         Find the "item.Documents" Cell
+    t =   120.00s         Computed hit point {-1, -1} after scrolling to visible
+    t =   120.46s     Wait for local.personal.filemanager to idle
+    t =   121.08s Checking existence of `"Parent folder" Button`
+    t =   121.41s Tap "Parent folder" Button
+    t =   121.41s     Wait for local.personal.filemanager to idle
+    t =   121.41s     Find the "Parent folder" Button
+    t =   121.67s     Check for interrupting elements affecting "Parent folder" Button
+    t =   121.93s         Wait for com.apple.springboard to idle
+    t =   121.97s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   121.97s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   121.98s     Synthesize event
+    t =   122.04s         Scroll element to visible
+    t =   122.04s         Find the "Parent folder" Button
+    t =   122.37s         Computed hit point {-1, -1} after scrolling to visible
+    t =   122.70s     Wait for local.personal.filemanager to idle
+    t =   122.76s Waiting 5.0s for "item.Projects" Any to exist
+    t =   123.81s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Projects" Any`
+    t =   123.81s         Checking existence of `"item.Projects" Any`
+    t =   124.57s Tap "item.Projects" Any
+    t =   124.57s     Wait for local.personal.filemanager to idle
+    t =   124.58s     Find the "item.Projects" Any
+    t =   125.41s     Check for interrupting elements affecting "item.Projects" Cell
+    t =   125.69s         Wait for com.apple.springboard to idle
+    t =   125.73s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   125.73s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   125.93s     Synthesize event
+    t =   125.98s         Scroll element to visible
+    t =   125.98s                 Retrying failed scroll-to-visible with containing cell Cell, {{908.5, 239.5}, {285.5, 334.0}}, identifier: 'item.Projects'
+    t =   125.98s         Find the "item.Projects" Cell
+    t =   126.60s         Computed hit point {-1, -1} after scrolling to visible
+    t =   126.99s     Wait for local.personal.filemanager to idle
+    t =   127.62s Checking existence of `"Parent folder" Button`
+    t =   127.92s Tap "Parent folder" Button
+    t =   127.92s     Wait for local.personal.filemanager to idle
+    t =   127.93s     Find the "Parent folder" Button
+    t =   128.17s     Check for interrupting elements affecting "Parent folder" Button
+    t =   128.41s         Wait for com.apple.springboard to idle
+    t =   128.45s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   128.46s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   128.46s     Synthesize event
+    t =   128.50s         Scroll element to visible
+    t =   128.51s         Find the "Parent folder" Button
+    t =   128.78s         Computed hit point {-1, -1} after scrolling to visible
+    t =   129.08s     Wait for local.personal.filemanager to idle
+    t =   129.14s Waiting 5.0s for "item.Downloads" Any to exist
+    t =   130.15s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Downloads" Any`
+    t =   130.15s         Checking existence of `"item.Downloads" Any`
+    t =   130.71s Tap "item.Downloads" Any
+    t =   130.71s     Wait for local.personal.filemanager to idle
+    t =   130.72s     Find the "item.Downloads" Any
+    t =   131.35s     Check for interrupting elements affecting "item.Downloads" Cell
+    t =   131.55s         Wait for com.apple.springboard to idle
+    t =   131.58s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   131.58s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   131.69s     Synthesize event
+    t =   131.73s         Scroll element to visible
+    t =   131.73s                 Retrying failed scroll-to-visible with containing cell Cell, {{313.5, 239.5}, {285.5, 334.0}}, identifier: 'item.Downloads'
+    t =   131.74s         Find the "item.Downloads" Cell
+    t =   132.37s         Computed hit point {-1, -1} after scrolling to visible
+    t =   132.75s     Wait for local.personal.filemanager to idle
+    t =   132.99s Waiting 5.0s for "passcode.key.2" Button to exist
+    t =   134.03s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.2" Button`
+    t =   134.03s         Checking existence of `"passcode.key.2" Button`
+    t =   134.26s Tap "passcode.key.2" Button
+    t =   134.26s     Wait for local.personal.filemanager to idle
+    t =   134.28s     Find the "passcode.key.2" Button
+    t =   134.48s     Check for interrupting elements affecting "passcode.key.2" Button
+    t =   134.78s         Wait for com.apple.springboard to idle
+    t =   134.82s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   134.82s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   134.83s     Found 1 interrupting element:
+    t =   134.83s         Find the "passcode.dots" Alert
+    t =   135.02s "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   135.02s     Invoking UI interruption monitors for "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   135.02s         Find the "passcode.dots" Alert
+    t =   135.17s         Checking existence of `Button (Elements matching predicate 'userTestingAttributes CONTAINS "cancel-button"')`
+    t =   135.55s         Get all elements bound by accessibility element for: Elements matching predicate 'userTestingAttributes CONTAINS "default-button"'
+    t =   136.08s         Checking existence of `Button (Elements matching predicate 'label CONTAINS[d] "Don’t" OR label CONTAINS "Cancel"')`
+    t =   136.35s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   136.64s         Find: Descendants matching type Alert
+    t =   136.65s         Find: Identity Binding
+    t =   136.74s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   137.04s         Find: Descendants matching type Alert
+    t =   137.04s         Find: Identity Binding
+    t =   137.05s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   137.32s         Find: Descendants matching type Alert
+    t =   137.32s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   137.68s Default interruption handler not attempting to dismiss alert: unable to find any qualified button in Attributes: Alert, 0x10a84fc00, {{532.0, 262.5}, {146.1, 11.0}}, identifier: 'passcode.dots', label: 'No digits entered'
+Element subtree:
+ →Alert, 0x10a84fc00, {{532.0, 262.5}, {146.1, 11.0}}, identifier: 'passcode.dots', label: 'No digits entered'
+Path to element:
+ →Application, 0x10ae5ed00, pid: 94071, label: 'File Manager'
+  ↳Window (Main), 0x10ae5ebc0, {{0.0, 0.0}, {1210.0, 834.0}}
+   ↳Other, 0x10ae5f700, {{0.0, 0.0}, {1210.0, 834.0}}
+    ↳Other, 0x10ae5f840, {{0.0, 0.0}, {1210.0, 834.0}}
+     ↳Other, 0x10ae5f5c0, {{0.0, 0.0}, {1210.0, 834.0}}
+      ↳Other, 0x10ae5c780, {{0.0, 0.0}, {1210.0, 834.0}}
+       ↳Alert, 0x10a84fc00, {{532.0, 262.5}, {146.1, 11.0}}, identifier: 'passcode.dots', label: 'No digits entered'
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  Output: {
+    Application, 0x10b0597c0, pid: 94071, label: 'File Manager'
+  }
+  ↪︎Find: Descendants matching type Alert
+    Output: {
+      Alert, 0x10b04e300, {{0.0, 0.0}, {1210.0, 834.0}}
+      Alert, 0x10b04ef80, {{509.0, 42.0}, {192.0, 192.0}}
+      Alert, 0x10b04f200, {{532.0, 262.5}, {146.1, 11.0}}, identifier: 'passcode.dots', label: 'No digits entered'
+      Alert, 0x10b058000, {{477.0, 560.5}, {72.0, 72.0}}
+    }
+    ↪︎Find: Identity Binding
+      Output: {
+        Alert, 0x10b024b40, {{532.0, 262.5}, {146.1, 11.0}}, identifier: 'passcode.dots', label: 'No digits entered'
+      }
+.
+    t =   137.68s         Find the "passcode.dots" Alert
+    t =   137.87s         Find the "passcode.dots" Alert
+    t =   138.03s No monitors handled UI interruption, checking to see if element still exists...
+    t =   138.05s             Checking existence of `"passcode.dots" Alert`
+    t =   138.21s Did not handle the interruption, but will attempt to continue…
+    t =   138.21s     Synthesize event
+    t =   138.55s     Wait for local.personal.filemanager to idle
+    t =   139.26s Tap "passcode.key.4" Button
+    t =   139.26s     Wait for local.personal.filemanager to idle
+    t =   139.28s     Find the "passcode.key.4" Button
+    t =   139.61s     Check for interrupting elements affecting "passcode.key.4" Button
+    t =   139.96s         Wait for com.apple.springboard to idle
+    t =   140.01s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   140.01s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   140.01s     Found 1 interrupting element:
+    t =   140.01s         Find the "passcode.dots" Alert
+    t =   140.17s "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   140.17s     Invoking UI interruption monitors for "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   140.17s         Find the "passcode.dots" Alert
+    t =   140.37s         Checking existence of `Button (Elements matching predicate 'userTestingAttributes CONTAINS "cancel-button"')`
+    t =   140.70s         Get all elements bound by accessibility element for: Elements matching predicate 'userTestingAttributes CONTAINS "default-button"'
+    t =   140.98s         Checking existence of `Button (Elements matching predicate 'label CONTAINS[d] "Don’t" OR label CONTAINS "Cancel"')`
+    t =   141.13s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   141.42s         Find: Descendants matching type Alert
+    t =   141.42s         Find: Identity Binding
+    t =   141.52s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   141.78s         Find: Descendants matching type Alert
+    t =   141.78s         Find: Identity Binding
+    t =   141.79s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   142.06s         Find: Descendants matching type Alert
+    t =   142.06s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   142.39s Default interruption handler not attempting to dismiss alert: unable to find any qualified button in Attributes: Alert, 0x10ae5f980, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '1 digit entered'
+Element subtree:
+ →Alert, 0x10ae5f980, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '1 digit entered'
+Path to element:
+ →Application, 0x10a84f5c0, pid: 94071, label: 'File Manager'
+  ↳Window (Main), 0x10a84ebc0, {{0.0, 0.0}, {1210.0, 834.0}}
+   ↳Other, 0x10a84ed00, {{0.0, 0.0}, {1210.0, 834.0}}
+    ↳Other, 0x10a84ea80, {{0.0, 0.0}, {1210.0, 834.0}}
+     ↳Other, 0x10a84e300, {{0.0, 0.0}, {1210.0, 834.0}}
+      ↳Other, 0x10a84f480, {{0.0, 0.0}, {1210.0, 834.0}}
+       ↳Alert, 0x10ae5f980, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '1 digit entered'
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  Output: {
+    Application, 0x10b059400, pid: 94071, label: 'File Manager'
+  }
+  ↪︎Find: Descendants matching type Alert
+    Output: {
+      Alert, 0x10b04e080, {{0.0, 0.0}, {1210.0, 834.0}}
+      Alert, 0x10b04ed00, {{509.0, 42.0}, {192.0, 192.0}}
+      Alert, 0x10b04ef80, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '1 digit entered'
+      Alert, 0x10b04fd40, {{477.0, 560.5}, {72.0, 72.0}}
+    }
+    ↪︎Find: Identity Binding
+      Output: {
+        Alert, 0x10b060a00, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '1 digit entered'
+      }
+.
+    t =   142.40s         Find the "passcode.dots" Alert
+    t =   142.59s         Find the "passcode.dots" Alert
+    t =   142.76s No monitors handled UI interruption, checking to see if element still exists...
+    t =   142.77s             Checking existence of `"passcode.dots" Alert`
+    t =   142.93s Did not handle the interruption, but will attempt to continue…
+    t =   142.93s     Synthesize event
+    t =   143.27s     Wait for local.personal.filemanager to idle
+    t =   143.99s Tap "passcode.key.6" Button
+    t =   143.99s     Wait for local.personal.filemanager to idle
+    t =   144.00s     Find the "passcode.key.6" Button
+    t =   144.38s     Check for interrupting elements affecting "passcode.key.6" Button
+    t =   144.71s         Wait for com.apple.springboard to idle
+    t =   144.75s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   144.75s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   144.76s     Found 1 interrupting element:
+    t =   144.76s         Find the "passcode.dots" Alert
+    t =   145.07s "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   145.07s     Invoking UI interruption monitors for "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   145.07s         Find the "passcode.dots" Alert
+    t =   145.25s         Checking existence of `Button (Elements matching predicate 'userTestingAttributes CONTAINS "cancel-button"')`
+    t =   145.57s         Get all elements bound by accessibility element for: Elements matching predicate 'userTestingAttributes CONTAINS "default-button"'
+    t =   145.84s         Checking existence of `Button (Elements matching predicate 'label CONTAINS[d] "Don’t" OR label CONTAINS "Cancel"')`
+    t =   146.41s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   146.76s         Find: Descendants matching type Alert
+    t =   146.76s         Find: Identity Binding
+    t =   146.96s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   147.38s         Find: Descendants matching type Alert
+    t =   147.38s         Find: Identity Binding
+    t =   147.38s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   147.72s         Find: Descendants matching type Alert
+    t =   147.73s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   148.10s Default interruption handler not attempting to dismiss alert: unable to find any qualified button in Attributes: Alert, 0x10a84ed00, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '2 digits entered'
+Element subtree:
+ →Alert, 0x10a84ed00, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '2 digits entered'
+Path to element:
+ →Application, 0x10ae5c8c0, pid: 94071, label: 'File Manager'
+  ↳Window (Main), 0x10ae5ebc0, {{0.0, 0.0}, {1210.0, 834.0}}
+   ↳Other, 0x10ae5ed00, {{0.0, 0.0}, {1210.0, 834.0}}
+    ↳Other, 0x10ae5ea80, {{0.0, 0.0}, {1210.0, 834.0}}
+     ↳Other, 0x10ae5fc00, {{0.0, 0.0}, {1210.0, 834.0}}
+      ↳Other, 0x10ae5de00, {{0.0, 0.0}, {1210.0, 834.0}}
+       ↳Alert, 0x10a84ed00, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '2 digits entered'
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  Output: {
+    Application, 0x10b0597c0, pid: 94071, label: 'File Manager'
+  }
+  ↪︎Find: Descendants matching type Alert
+    Output: {
+      Alert, 0x10b04e300, {{0.0, 0.0}, {1210.0, 834.0}}
+      Alert, 0x10b04ef80, {{509.0, 42.0}, {192.0, 192.0}}
+      Alert, 0x10b04f200, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '2 digits entered'
+      Alert, 0x10b058000, {{477.0, 560.5}, {72.0, 72.0}}
+    }
+    ↪︎Find: Identity Binding
+      Output: {
+        Alert, 0x10b01cb40, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '2 digits entered'
+      }
+.
+    t =   148.10s         Find the "passcode.dots" Alert
+    t =   148.27s         Find the "passcode.dots" Alert
+    t =   148.44s No monitors handled UI interruption, checking to see if element still exists...
+    t =   148.45s             Checking existence of `"passcode.dots" Alert`
+    t =   148.60s Did not handle the interruption, but will attempt to continue…
+    t =   148.60s     Synthesize event
+    t =   148.95s     Wait for local.personal.filemanager to idle
+    t =   149.68s Tap "passcode.key.8" Button
+    t =   149.68s     Wait for local.personal.filemanager to idle
+    t =   149.69s     Find the "passcode.key.8" Button
+    t =   149.98s     Check for interrupting elements affecting "passcode.key.8" Button
+    t =   150.27s         Wait for com.apple.springboard to idle
+    t =   150.31s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   150.31s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   150.32s     Found 1 interrupting element:
+    t =   150.32s         Find the "passcode.dots" Alert
+    t =   150.47s "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   150.47s     Invoking UI interruption monitors for "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   150.47s         Find the "passcode.dots" Alert
+    t =   150.64s         Checking existence of `Button (Elements matching predicate 'userTestingAttributes CONTAINS "cancel-button"')`
+    t =   150.92s         Get all elements bound by accessibility element for: Elements matching predicate 'userTestingAttributes CONTAINS "default-button"'
+    t =   151.26s         Checking existence of `Button (Elements matching predicate 'label CONTAINS[d] "Don’t" OR label CONTAINS "Cancel"')`
+    t =   151.47s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   151.78s         Find: Descendants matching type Alert
+    t =   151.79s         Find: Identity Binding
+    t =   151.88s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   152.18s         Find: Descendants matching type Alert
+    t =   152.19s         Find: Identity Binding
+    t =   152.19s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   152.48s         Find: Descendants matching type Alert
+    t =   152.48s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   152.90s Default interruption handler not attempting to dismiss alert: unable to find any qualified button in Attributes: Alert, 0x10ae5ca00, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '3 digits entered'
+Element subtree:
+ →Alert, 0x10ae5ca00, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '3 digits entered'
+Path to element:
+ →Application, 0x10a84f5c0, pid: 94071, label: 'File Manager'
+  ↳Window (Main), 0x10a84e6c0, {{0.0, 0.0}, {1210.0, 834.0}}
+   ↳Other, 0x10a84cb40, {{0.0, 0.0}, {1210.0, 834.0}}
+    ↳Other, 0x10a84cdc0, {{0.0, 0.0}, {1210.0, 834.0}}
+     ↳Other, 0x10a84e800, {{0.0, 0.0}, {1210.0, 834.0}}
+      ↳Other, 0x10a84f480, {{0.0, 0.0}, {1210.0, 834.0}}
+       ↳Alert, 0x10ae5ca00, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '3 digits entered'
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  Output: {
+    Application, 0x10b059400, pid: 94071, label: 'File Manager'
+  }
+  ↪︎Find: Descendants matching type Alert
+    Output: {
+      Alert, 0x10b04e080, {{0.0, 0.0}, {1210.0, 834.0}}
+      Alert, 0x10b04ed00, {{509.0, 42.0}, {192.0, 192.0}}
+      Alert, 0x10b04ef80, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '3 digits entered'
+      Alert, 0x10b04fd40, {{477.0, 560.5}, {72.0, 72.0}}
+    }
+    ↪︎Find: Identity Binding
+      Output: {
+        Alert, 0x10b024a00, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '3 digits entered'
+      }
+.
+    t =   152.90s         Find the "passcode.dots" Alert
+    t =   153.06s         Find the "passcode.dots" Alert
+    t =   153.36s No monitors handled UI interruption, checking to see if element still exists...
+    t =   153.37s             Checking existence of `"passcode.dots" Alert`
+    t =   153.57s Did not handle the interruption, but will attempt to continue…
+    t =   153.57s     Synthesize event
+    t =   153.92s     Wait for local.personal.filemanager to idle
+    t =   154.64s Tap "passcode.key.1" Button
+    t =   154.64s     Wait for local.personal.filemanager to idle
+    t =   154.64s     Find the "passcode.key.1" Button
+    t =   154.94s     Check for interrupting elements affecting "passcode.key.1" Button
+    t =   155.29s         Wait for com.apple.springboard to idle
+    t =   155.34s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   155.34s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   155.35s     Found 1 interrupting element:
+    t =   155.35s         Find the "passcode.dots" Alert
+    t =   155.53s "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   155.53s     Invoking UI interruption monitors for "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   155.53s         Find the "passcode.dots" Alert
+    t =   155.69s         Checking existence of `Button (Elements matching predicate 'userTestingAttributes CONTAINS "cancel-button"')`
+    t =   156.02s         Get all elements bound by accessibility element for: Elements matching predicate 'userTestingAttributes CONTAINS "default-button"'
+    t =   156.35s         Checking existence of `Button (Elements matching predicate 'label CONTAINS[d] "Don’t" OR label CONTAINS "Cancel"')`
+    t =   156.53s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   156.81s         Find: Descendants matching type Alert
+    t =   156.82s         Find: Identity Binding
+    t =   157.07s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   157.33s         Find: Descendants matching type Alert
+    t =   157.33s         Find: Identity Binding
+    t =   157.33s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   157.60s         Find: Descendants matching type Alert
+    t =   157.61s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   158.08s Default interruption handler not attempting to dismiss alert: unable to find any qualified button in Attributes: Alert, 0x10a84cb40, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '4 digits entered'
+Element subtree:
+ →Alert, 0x10a84cb40, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '4 digits entered'
+Path to element:
+ →Application, 0x10ae5dcc0, pid: 94071, label: 'File Manager'
+  ↳Window (Main), 0x10ae5ebc0, {{0.0, 0.0}, {1210.0, 834.0}}
+   ↳Other, 0x10ae5c8c0, {{0.0, 0.0}, {1210.0, 834.0}}
+    ↳Other, 0x10ae5f700, {{0.0, 0.0}, {1210.0, 834.0}}
+     ↳Other, 0x10ae5db80, {{0.0, 0.0}, {1210.0, 834.0}}
+      ↳Other, 0x10ae5cc80, {{0.0, 0.0}, {1210.0, 834.0}}
+       ↳Alert, 0x10a84cb40, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '4 digits entered'
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  Output: {
+    Application, 0x10b059400, pid: 94071, label: 'File Manager'
+  }
+  ↪︎Find: Descendants matching type Alert
+    Output: {
+      Alert, 0x10b04e080, {{0.0, 0.0}, {1210.0, 834.0}}
+      Alert, 0x10b04ed00, {{509.0, 42.0}, {192.0, 192.0}}
+      Alert, 0x10b04ef80, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '4 digits entered'
+      Alert, 0x10b04fd40, {{477.0, 560.5}, {72.0, 72.0}}
+    }
+    ↪︎Find: Identity Binding
+      Output: {
+        Alert, 0x10b060a00, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '4 digits entered'
+      }
+.
+    t =   158.08s         Find the "passcode.dots" Alert
+    t =   158.25s         Find the "passcode.dots" Alert
+    t =   158.48s No monitors handled UI interruption, checking to see if element still exists...
+    t =   158.51s             Checking existence of `"passcode.dots" Alert`
+    t =   158.69s Did not handle the interruption, but will attempt to continue…
+    t =   158.69s     Synthesize event
+    t =   159.04s     Wait for local.personal.filemanager to idle
+    t =   159.74s Tap "passcode.key.3" Button
+    t =   159.74s     Wait for local.personal.filemanager to idle
+    t =   159.75s     Find the "passcode.key.3" Button
+    t =   160.21s     Check for interrupting elements affecting "passcode.key.3" Button
+    t =   160.62s         Wait for com.apple.springboard to idle
+    t =   160.66s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   160.66s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   160.67s     Found 1 interrupting element:
+    t =   160.67s         Find the "passcode.dots" Alert
+    t =   160.88s "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   160.88s     Invoking UI interruption monitors for "passcode.dots" Alert from Target Application 'local.personal.filemanager'
+    t =   160.88s         Find the "passcode.dots" Alert
+    t =   161.11s         Checking existence of `Button (Elements matching predicate 'userTestingAttributes CONTAINS "cancel-button"')`
+    t =   161.45s         Get all elements bound by accessibility element for: Elements matching predicate 'userTestingAttributes CONTAINS "default-button"'
+    t =   161.80s         Checking existence of `Button (Elements matching predicate 'label CONTAINS[d] "Don’t" OR label CONTAINS "Cancel"')`
+    t =   162.07s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   162.37s         Find: Descendants matching type Alert
+    t =   162.37s         Find: Identity Binding
+    t =   162.54s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   162.85s         Find: Descendants matching type Alert
+    t =   162.85s         Find: Identity Binding
+    t =   162.86s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   163.13s         Find: Descendants matching type Alert
+    t =   163.13s         Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   163.50s Default interruption handler not attempting to dismiss alert: unable to find any qualified button in Attributes: Alert, 0x10ae5f840, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '5 digits entered'
+Element subtree:
+ →Alert, 0x10ae5f840, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '5 digits entered'
+Path to element:
+ →Application, 0x10a84f5c0, pid: 94071, label: 'File Manager'
+  ↳Window (Main), 0x10a84de00, {{0.0, 0.0}, {1210.0, 834.0}}
+   ↳Other, 0x10a84e580, {{0.0, 0.0}, {1210.0, 834.0}}
+    ↳Other, 0x10a84f200, {{0.0, 0.0}, {1210.0, 834.0}}
+     ↳Other, 0x10a84e080, {{0.0, 0.0}, {1210.0, 834.0}}
+      ↳Other, 0x10a84f480, {{0.0, 0.0}, {1210.0, 834.0}}
+       ↳Alert, 0x10ae5f840, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '5 digits entered'
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  Output: {
+    Application, 0x10b059400, pid: 94071, label: 'File Manager'
+  }
+  ↪︎Find: Descendants matching type Alert
+    Output: {
+      Alert, 0x10b04e080, {{0.0, 0.0}, {1210.0, 834.0}}
+      Alert, 0x10b04ed00, {{509.0, 42.0}, {192.0, 192.0}}
+      Alert, 0x10b04ef80, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '5 digits entered'
+      Alert, 0x10b04fd40, {{477.0, 560.5}, {72.0, 72.0}}
+    }
+    ↪︎Find: Identity Binding
+      Output: {
+        Alert, 0x10b01ca00, {{531.0, 261.5}, {147.0, 13.0}}, identifier: 'passcode.dots', label: '5 digits entered'
+      }
+.
+    t =   163.53s         Find the "passcode.dots" Alert
+    t =   163.80s         Find the "passcode.dots" Alert
+    t =   164.01s No monitors handled UI interruption, checking to see if element still exists...
+    t =   164.04s             Checking existence of `"passcode.dots" Alert`
+    t =   164.23s Did not handle the interruption, but will attempt to continue…
+    t =   164.23s     Synthesize event
+    t =   164.63s     Wait for local.personal.filemanager to idle
+    t =   165.07s Waiting 3.0s for "Enter It Again" StaticText to exist
+    t =   166.13s     Checking `Expect predicate `existsNoRetry == 1` for object "Enter It Again" StaticText`
+    t =   166.13s         Checking existence of `"Enter It Again" StaticText`
+    t =   166.74s         Capturing element debug description
+    t =   167.15s     Checking `Expect predicate `existsNoRetry == 1` for object "Enter It Again" StaticText`
+    t =   167.15s         Checking existence of `"Enter It Again" StaticText`
+    t =   167.39s         Capturing element debug description
+    t =   168.07s     Checking `Expect predicate `existsNoRetry == 1` for object "Enter It Again" StaticText`
+    t =   168.08s         Checking existence of `"Enter It Again" StaticText`
+    t =   168.39s         Capturing element debug description
+    t =   168.39s     Checking existence of `"Enter It Again" StaticText`
+    t =   168.75s Collecting debug information to assist test failure triage
+    t =   168.75s     Requesting snapshot of accessibility hierarchy for app with pid 94071
+    t =   169.23s Waiting 15.0s for "library.lock" Button to exist
+    t =   170.23s     Checking `Expect predicate `existsNoRetry == 1` for object "library.lock" Button`
+    t =   170.24s         Checking existence of `"library.lock" Button`
+    t =   170.63s Waiting 5.0s for "place.trash" Button to exist
+    t =   171.64s     Checking `Expect predicate `existsNoRetry == 1` for object "place.trash" Button`
+    t =   171.64s         Checking existence of `"place.trash" Button`
+    t =   173.74s Checking existence of `"place.settings" Button`
+    t =   175.61s Added attachment named 'Root of the private library'
+    t =   175.61s Tap "library.lock" Button
+    t =   175.61s     Wait for local.personal.filemanager to idle
+    t =   175.61s     Find the "library.lock" Button
+    t =   175.84s     Check for interrupting elements affecting "library.lock" Button
+    t =   176.06s         Wait for com.apple.springboard to idle
+    t =   176.11s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   176.11s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   176.12s     Synthesize event
+    t =   176.50s     Wait for local.personal.filemanager to idle
+    t =   177.68s Waiting 10.0s for "item.Projects" Any to exist
+    t =   178.71s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Projects" Any`
+    t =   178.71s         Checking existence of `"item.Projects" Any`
+    t =   179.42s Tear Down
+Test Case '-[FileManagerUITests.ShellUITests testPlacesAndBrowserButtonReplaceTheSidebar]' passed (180.230 seconds).
+Test Suite 'ShellUITests' passed at 2026-12-31 09:38:11.124.
+	 Executed 1 test, with 0 failures (0 unexpected) in 180.230 (180.257) seconds
+Test Suite 'FileManagerUITests.xctest' passed at 2026-12-31 09:38:11.125.
+	 Executed 1 test, with 0 failures (0 unexpected) in 180.230 (180.259) seconds
+Test Suite 'Selected tests' passed at 2026-12-31 09:38:11.125.
+	 Executed 1 test, with 0 failures (0 unexpected) in 180.230 (180.261) seconds
+2026-12-31 09:38:11.612 xcodebuild[92279:1211486] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:38:11.649 xcodebuild[92279:1211486] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:38:11.652 xcodebuild[92279:1211486] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:38:11.837 xcodebuild[92279:1211486] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:38:11.838 xcodebuild[92279:1211486] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:38:11.839 xcodebuild[92279:1211486] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:38:12.263 xcodebuild[92279:1211486] [MT] IDETestOperationsObserverDebug: 203.675 elapsed -- Testing started completed.
+2026-12-31 09:38:12.263 xcodebuild[92279:1211486] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2026-12-31 09:38:12.263 xcodebuild[92279:1211486] [MT] IDETestOperationsObserverDebug: 203.676 sec, +203.675 sec -- end
+
+Test session results, code coverage, and logs:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+** TEST EXECUTE SUCCEEDED **
+
+Testing started

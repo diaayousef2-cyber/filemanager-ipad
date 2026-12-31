@@ -1,0 +1,324 @@
+Command line invocation:
+    /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/xcodebuild test-without-building -xctestrun build/TestDerivedData/Build/Products/FileManager_iphonesimulator27.1-arm64.xctestrun -destination "platform=iOS Simulator,id=AFB5081C-5C5C-4641-9D87-655A12D168E5" -resultBundlePath build/Tour.xcresult -parallel-testing-enabled NO -collect-test-diagnostics never -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 600 "-only-testing:FileManagerUITests/ComprehensiveShellControlsUITests/testCancellingRenameKeepsOldFolderAndBottomUndoRestoresItsContentsAfterConfirmedRename"
+
+Writing result bundle at path:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+2026-12-31 09:25:07.579 xcodebuild[44925:1115693] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:25:21.421820+0000 FileManagerUITests-Runner[45630:1117239] [Default] Running tests...
+2026-12-31 09:25:21.561143+0000 FileManagerUITests-Runner[45630:1117239] [UIKit App Config] Update the Info.plist: Launch screens will soon be required.
+    t =      nans Interface orientation changed to Landscape Right
+Test Suite 'Selected tests' started at 2026-12-31 09:25:30.625.
+Test Suite 'FileManagerUITests.xctest' started at 2026-12-31 09:25:30.626.
+Test Suite 'ComprehensiveShellControlsUITests' started at 2026-12-31 09:25:30.626.
+Test Case '-[FileManagerUITests.ComprehensiveShellControlsUITests testCancellingRenameKeepsOldFolderAndBottomUndoRestoresItsContentsAfterConfirmedRename]' started.
+    t =     0.03s Start Test at 2026-12-31 09:25:30.654
+    t =     0.10s Set Up
+    t =     0.11s     Getting device orientation
+    t =     0.11s     Setting device orientation to Portrait
+    t =     0.13s         Device orientation changed to Portrait
+objc[45630]: Class UIAccessibilityLoaderWebShared is implemented in both /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebKit.axbundle/WebKit (0x10a4b8398) and /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebCore.axbundle/WebCore (0x10a5ac310). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+    t =     1.77s         Interface orientation changed to Portrait
+    t =     1.89s         Wait for com.apple.springboard to idle
+    t =     1.92s     Open local.personal.filemanager
+    t =     1.92s         Launch local.personal.filemanager
+2026-12-31 09:25:33.435 xcodebuild[44925:1115693] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+2026-12-31 09:25:33.435 xcodebuild[44925:1115693] [MT] IDELaunchParametersSnapshot: no debugger version
+2026-12-31 09:25:33.644 xcodebuild[44925:1115693] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+    t =    21.67s             Setting up automation session
+    t =    28.58s             Wait for local.personal.filemanager to idle
+    t =    34.50s     Waiting 45.0s for "item.Films" Any to exist
+    t =    35.58s         Checking `Expect predicate `existsNoRetry == 1` for object "item.Films" Any`
+    t =    35.58s             Checking existence of `"item.Films" Any`
+    t =    37.60s Waiting 8.0s for "item.Documents" Any to exist
+<unknown>:0: warning: -[FileManagerUITests.ComprehensiveShellControlsUITests testCancellingRenameKeepsOldFolderAndBottomUndoRestoresItsContentsAfterConfirmedRename] : [Internal] Thread running at User-initiated quality-of-service class waiting on a lower QoS thread running at Utility quality-of-service class. Investigate ways to avoid priority inversions
+    t =    38.63s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Documents" Any`
+    t =    38.63s         Checking existence of `"item.Documents" Any`
+    t =    39.67s Find the "item.Documents" Any
+    t =    40.45s Find the Target Application 'local.personal.filemanager'
+    t =    40.83s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (417.0, 254.0)
+    t =    40.83s     Wait for local.personal.filemanager to idle
+    t =    40.84s     Find the Target Application 'local.personal.filemanager'
+    t =    41.07s     Check for interrupting elements affecting "File Manager" Application
+    t =    41.36s         Wait for com.apple.springboard to idle
+    t =    41.43s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    41.43s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    41.43s     Synthesize event
+    t =    41.44s         Find the Target Application 'local.personal.filemanager'
+    t =    41.65s         Find the Target Application 'local.personal.filemanager'
+    t =    41.94s         Find the Target Application 'local.personal.filemanager'
+    t =    42.56s     Wait for local.personal.filemanager to idle
+    t =    43.12s Waiting 8.0s for "item.Invoices" Any to exist
+    t =    44.17s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Invoices" Any`
+    t =    44.17s         Checking existence of `"item.Invoices" Any`
+    t =    44.80s Press "item.Invoices" Any for 1.1 seconds
+    t =    44.81s     Wait for local.personal.filemanager to idle
+    t =    44.84s     Find the "item.Invoices" Any
+    t =    45.20s     Check for interrupting elements affecting "item.Invoices" Cell
+    t =    45.43s         Wait for com.apple.springboard to idle
+    t =    45.48s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    45.49s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    45.60s     Synthesize event
+    t =    45.65s         Scroll element to visible
+    t =    45.65s                 Retrying failed scroll-to-visible with containing cell Cell, {{20.0, 237.0}, {794.0, 56.0}}, identifier: 'item.Invoices'
+    t =    45.65s         Find the "item.Invoices" Cell
+    t =    46.11s         Computed hit point {-1, -1} after scrolling to visible
+    t =    47.54s     Wait for local.personal.filemanager to idle
+    t =   107.56s App animations complete notification not received, will attempt to continue.
+    t =   107.57s Waiting 8.0s for "Rename" Button to exist
+    t =   108.59s     Checking `Expect predicate `existsNoRetry == 1` for object "Rename" Button`
+    t =   108.59s         Checking existence of `"Rename" Button`
+    t =   109.08s Find the "Rename" Button
+    t =   109.60s Find the Target Application 'local.personal.filemanager'
+    t =   109.81s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (696.0, 311.5)
+    t =   109.81s     Wait for local.personal.filemanager to idle
+    t =   169.83s App animations complete notification not received, will attempt to continue.
+    t =   169.84s     Find the Target Application 'local.personal.filemanager'
+    t =   170.12s     Check for interrupting elements affecting "File Manager" Application
+    t =   170.38s         Wait for com.apple.springboard to idle
+    t =   170.44s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   170.45s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   170.46s     Synthesize event
+    t =   170.47s         Find the Target Application 'local.personal.filemanager'
+    t =   170.65s         Find the Target Application 'local.personal.filemanager'
+    t =   170.87s         Find the Target Application 'local.personal.filemanager'
+    t =   171.37s     Wait for local.personal.filemanager to idle
+    t =   174.66s Waiting 8.0s for "Rename Folder" Alert to exist
+    t =   175.74s     Checking `Expect predicate `existsNoRetry == 1` for object "Rename Folder" Alert`
+    t =   175.74s         Checking existence of `"Rename Folder" Alert`
+    t =   175.80s Waiting 5.0s for TextField (First Match) to exist
+    t =   176.81s     Checking `Expect predicate `existsNoRetry == 1` for object TextField (First Match)`
+    t =   176.81s         Checking existence of `TextField (First Match)`
+    t =   177.26s Tap TextField (First Match)[0.93, 0.50]
+    t =   177.26s     Wait for local.personal.filemanager to idle
+    t =   177.27s     Find the TextField (First Match)
+    t =   177.83s     Check for interrupting elements affecting "Name" TextField
+    t =   178.23s         Wait for com.apple.springboard to idle
+    t =   178.27s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   178.28s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   178.29s     Synthesize event
+    t =   178.30s         Find the "Name" TextField
+    t =   178.83s         Find the "Name" TextField
+    t =   179.40s         Find the "Name" TextField
+    t =   180.00s     Wait for local.personal.filemanager to idle
+    t =   180.83s Find the "Name" TextField
+    t =   181.20s Find the "Name" TextField
+    t =   181.63s Type '' into "Name" TextField
+    t =   181.63s     Wait for local.personal.filemanager to idle
+    t =   181.63s     Find the "Name" TextField
+    t =   182.17s     Check for interrupting elements affecting "Name" TextField
+    t =   182.53s         Wait for com.apple.springboard to idle
+    t =   182.59s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   182.61s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   182.62s     Synthesize event
+    t =   183.05s     Wait for local.personal.filemanager to idle
+    t =   183.44s Type 'NotSaved' into "Name" TextField
+    t =   183.44s     Wait for local.personal.filemanager to idle
+    t =   183.71s     Find the "Name" TextField
+    t =   184.53s     Check for interrupting elements affecting "Name" TextField
+    t =   185.00s         Wait for com.apple.springboard to idle
+    t =   185.05s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   185.06s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   185.07s     Synthesize event
+    t =   185.45s     Wait for local.personal.filemanager to idle
+    t =   185.47s Find the "Name" TextField
+    t =   185.96s Waiting 8.0s for "Cancel" Button to exist
+    t =   186.99s     Checking `Expect predicate `existsNoRetry == 1` for object "Cancel" Button`
+    t =   186.99s         Checking existence of `"Cancel" Button`
+    t =   187.23s Find the "Cancel" Button
+    t =   187.46s Find the Target Application 'local.personal.filemanager'
+    t =   187.80s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (343.0, 519.0)
+    t =   187.80s     Wait for local.personal.filemanager to idle
+    t =   187.81s     Find the Target Application 'local.personal.filemanager'
+    t =   188.09s     Check for interrupting elements affecting "File Manager" Application
+    t =   188.49s         Wait for com.apple.springboard to idle
+    t =   188.52s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   188.53s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   188.54s     Synthesize event
+    t =   188.55s         Find the Target Application 'local.personal.filemanager'
+    t =   188.79s         Find the Target Application 'local.personal.filemanager'
+    t =   189.12s         Find the Target Application 'local.personal.filemanager'
+    t =   189.68s     Wait for local.personal.filemanager to idle
+    t =   190.63s Waiting 6.0s for "Rename Folder" Alert to not exist
+    t =   191.70s     Checking `Expect predicate `existsNoRetry == 0` for object "Rename Folder" Alert`
+    t =   191.71s         Checking existence of `"Rename Folder" Alert`
+    t =   192.08s Checking existence of `"item.Invoices" Cell`
+    t =   192.54s Checking existence of `"item.NotSaved" Any`
+    t =   193.52s Waiting 8.0s for "item.Invoices" Cell to exist
+    t =   194.59s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Invoices" Cell`
+    t =   194.59s         Checking existence of `"item.Invoices" Cell`
+    t =   194.90s Press "item.Invoices" Cell for 1.1 seconds
+    t =   194.91s     Wait for local.personal.filemanager to idle
+    t =   194.91s     Find the "item.Invoices" Cell
+    t =   195.26s     Check for interrupting elements affecting "item.Invoices" Cell
+    t =   195.49s         Wait for com.apple.springboard to idle
+    t =   195.56s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   195.57s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   195.63s     Synthesize event
+    t =   195.70s         Scroll element to visible
+    t =   195.71s                 Retrying failed scroll-to-visible with containing cell Cell, {{20.0, 237.0}, {794.0, 56.0}}, identifier: 'item.Invoices'
+    t =   195.71s         Find the "item.Invoices" Cell
+    t =   196.29s         Computed hit point {-1, -1} after scrolling to visible
+    t =   197.70s     Wait for local.personal.filemanager to idle
+    t =   257.74s App animations complete notification not received, will attempt to continue.
+    t =   257.74s Waiting 8.0s for "Rename" Button to exist
+    t =   258.81s     Checking `Expect predicate `existsNoRetry == 1` for object "Rename" Button`
+    t =   258.81s         Checking existence of `"Rename" Button`
+    t =   259.12s Find the "Rename" Button
+    t =   259.52s Find the Target Application 'local.personal.filemanager'
+    t =   259.70s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (696.0, 311.5)
+    t =   259.70s     Wait for local.personal.filemanager to idle
+    t =   319.74s App animations complete notification not received, will attempt to continue.
+    t =   319.74s     Find the Target Application 'local.personal.filemanager'
+    t =   319.94s     Check for interrupting elements affecting "File Manager" Application
+    t =   320.20s         Wait for com.apple.springboard to idle
+    t =   320.26s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   320.26s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   320.27s     Synthesize event
+    t =   320.28s         Find the Target Application 'local.personal.filemanager'
+    t =   320.47s         Find the Target Application 'local.personal.filemanager'
+    t =   320.73s         Find the Target Application 'local.personal.filemanager'
+    t =   321.24s     Wait for local.personal.filemanager to idle
+    t =   322.79s Waiting 8.0s for "Rename Folder" Alert to exist
+    t =   323.87s     Checking `Expect predicate `existsNoRetry == 1` for object "Rename Folder" Alert`
+    t =   323.88s         Checking existence of `"Rename Folder" Alert`
+    t =   323.91s Waiting 5.0s for TextField (First Match) to exist
+    t =   324.95s     Checking `Expect predicate `existsNoRetry == 1` for object TextField (First Match)`
+    t =   324.95s         Checking existence of `TextField (First Match)`
+    t =   325.14s Tap TextField (First Match)[0.93, 0.50]
+    t =   325.14s     Wait for local.personal.filemanager to idle
+    t =   325.16s     Find the TextField (First Match)
+    t =   325.47s     Check for interrupting elements affecting "Name" TextField
+    t =   325.80s         Wait for com.apple.springboard to idle
+    t =   325.85s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   325.86s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   325.87s     Synthesize event
+    t =   325.88s         Find the "Name" TextField
+    t =   326.07s         Find the "Name" TextField
+    t =   326.25s         Find the "Name" TextField
+    t =   326.73s     Wait for local.personal.filemanager to idle
+    t =   327.54s Find the "Name" TextField
+    t =   327.76s Find the "Name" TextField
+    t =   327.92s Type '' into "Name" TextField
+    t =   327.92s     Wait for local.personal.filemanager to idle
+    t =   327.93s     Find the "Name" TextField
+    t =   328.11s     Check for interrupting elements affecting "Name" TextField
+    t =   328.43s         Wait for com.apple.springboard to idle
+    t =   328.46s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   328.47s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   328.48s     Synthesize event
+    t =   328.87s     Wait for local.personal.filemanager to idle
+    t =   329.14s Type 'ShellRenamed' into "Name" TextField
+    t =   329.14s     Wait for local.personal.filemanager to idle
+    t =   329.15s     Find the "Name" TextField
+    t =   329.78s     Check for interrupting elements affecting "Name" TextField
+    t =   330.16s         Wait for com.apple.springboard to idle
+    t =   330.22s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   330.23s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   330.24s     Synthesize event
+    t =   330.68s     Wait for local.personal.filemanager to idle
+    t =   330.69s Find the "Name" TextField
+    t =   330.87s Waiting 8.0s for "Rename" Button to exist
+    t =   331.87s     Checking `Expect predicate `existsNoRetry == 1` for object "Rename" Button`
+    t =   331.87s         Checking existence of `"Rename" Button`
+    t =   332.03s Find the "Rename" Button
+    t =   332.30s Find the Target Application 'local.personal.filemanager'
+    t =   332.59s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (491.0, 519.0)
+    t =   332.59s     Wait for local.personal.filemanager to idle
+    t =   332.59s     Find the Target Application 'local.personal.filemanager'
+    t =   332.85s     Check for interrupting elements affecting "File Manager" Application
+    t =   333.22s         Wait for com.apple.springboard to idle
+    t =   333.27s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   333.28s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   333.29s     Synthesize event
+    t =   333.29s         Find the Target Application 'local.personal.filemanager'
+    t =   333.55s         Find the Target Application 'local.personal.filemanager'
+    t =   333.78s         Find the Target Application 'local.personal.filemanager'
+    t =   334.36s     Wait for local.personal.filemanager to idle
+    t =   335.69s Waiting 6.0s for "Rename Folder" Alert to not exist
+    t =   336.75s     Checking `Expect predicate `existsNoRetry == 0` for object "Rename Folder" Alert`
+    t =   336.76s         Checking existence of `"Rename Folder" Alert`
+    t =   337.42s Waiting 8.0s for "toast.action" Button to exist
+    t =   338.47s     Checking `Expect predicate `existsNoRetry == 1` for object "toast.action" Button`
+    t =   338.47s         Checking existence of `"toast.action" Button`
+    t =   338.58s Find the "toast.action" Button
+    t =   338.68s Find the "toast.action" Button
+    t =   338.82s Find the Target Application 'local.personal.filemanager'
+    t =   339.00s Checking existence of `Keyboard (First Match)`
+    t =   339.47s Checking existence of `"item.ShellRenamed" Any`
+    t =   340.01s Waiting 8.0s for "toast.action" Button to exist
+    t =   341.07s     Checking `Expect predicate `existsNoRetry == 1` for object "toast.action" Button`
+    t =   341.07s         Checking existence of `"toast.action" Button`
+    t =   341.53s         Capturing element debug description
+    t =   341.53s             Requesting snapshot of accessibility hierarchy for app with pid 47519
+    t =   341.93s             Requesting snapshot of accessibility hierarchy for app with pid 47519
+    t =   342.43s             Find: Descendants matching type Button
+    t =   342.43s             Find: Elements matching predicate '"toast.action" IN identifiers'
+    t =   342.43s             Requesting snapshot of accessibility hierarchy for app with pid 47519
+    t =   342.83s             Find: Descendants matching type Button
+    t =   342.83s             Requesting snapshot of accessibility hierarchy for app with pid 47519
+    t =   344.03s     Checking `Expect predicate `existsNoRetry == 1` for object "toast.action" Button`
+    t =   344.03s         Checking existence of `"toast.action" Button`
+    t =   344.48s         Capturing element debug description
+    t =   344.48s             Requesting snapshot of accessibility hierarchy for app with pid 47519
+    t =   344.76s             Requesting snapshot of accessibility hierarchy for app with pid 47519
+    t =   345.12s             Find: Descendants matching type Button
+    t =   345.12s             Find: Elements matching predicate '"toast.action" IN identifiers'
+    t =   345.13s             Requesting snapshot of accessibility hierarchy for app with pid 47519
+    t =   345.56s             Find: Descendants matching type Button
+    t =   345.57s             Requesting snapshot of accessibility hierarchy for app with pid 47519
+    t =   347.06s     Checking `Expect predicate `existsNoRetry == 1` for object "toast.action" Button`
+    t =   347.07s         Checking existence of `"toast.action" Button`
+    t =   347.55s         Capturing element debug description
+    t =   347.55s             Requesting snapshot of accessibility hierarchy for app with pid 47519
+    t =   347.89s             Requesting snapshot of accessibility hierarchy for app with pid 47519
+    t =   348.27s             Requesting snapshot of accessibility hierarchy for app with pid 47519
+    t =   348.27s             Requesting snapshot of accessibility hierarchy for app with pid 47519
+    t =   348.28s     Checking existence of `"toast.action" Button`
+    t =   349.04s Collecting debug information to assist test failure triage
+    t =   349.05s     Requesting snapshot of accessibility hierarchy for app with pid 47519
+/Users/runner/work/filemanager-ipad/filemanager-ipad/Tests/UI/ComprehensiveShellControlsUITests.swift:29: error: -[FileManagerUITests.ComprehensiveShellControlsUITests testCancellingRenameKeepsOldFolderAndBottomUndoRestoresItsContentsAfterConfirmedRename] : XCTAssertTrue failed
+    t =   350.44s Tear Down
+    t =   350.44s     Terminate local.personal.filemanager:47519
+2026-12-31 09:31:21.648 xcodebuild[44925:1115693] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:31:21.652 xcodebuild[44925:1115693] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:31:21.663 xcodebuild[44925:1115693] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+    t =   351.47s     Setting device orientation to Landscape Left
+    t =   351.48s         Device orientation changed to Landscape Left
+    t =   351.59s         Interface orientation changed to Landscape Right
+    t =   351.64s         Wait for com.apple.springboard to idle
+Test Case '-[FileManagerUITests.ComprehensiveShellControlsUITests testCancellingRenameKeepsOldFolderAndBottomUndoRestoresItsContentsAfterConfirmedRename]' failed (351.859 seconds).
+2026-12-31 09:31:22.513200+0000 FileManagerUITests-Runner[45630:1117239] [Default] Flushing outgoing messages to the IDE with timeout 600.00s
+2026-12-31 09:31:22.522008+0000 FileManagerUITests-Runner[45630:1120484] [Default] Received confirmation that IDE processed remaining outgoing messages
+2026-12-31 09:31:23.115 xcodebuild[44925:1115693] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:31:23.118 xcodebuild[44925:1115693] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:31:23.121 xcodebuild[44925:1115693] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:31:23.547 xcodebuild[44925:1115693] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:31:36.293664+0000 FileManagerUITests-Runner[77502:1181045] [Default] Running tests...
+2026-12-31 09:31:36.455114+0000 FileManagerUITests-Runner[77502:1181045] [UIKit App Config] Update the Info.plist: Launch screens will soon be required.
+    t =      nans Interface orientation changed to Landscape Right
+
+Restarting after unexpected exit, crash, or test timeout; summary will include totals from previous launches.
+
+Test Suite 'Selected tests' started at 2026-12-31 09:31:45.940.
+Test Suite 'FileManagerUITests.xctest' started at 2026-12-31 09:31:45.942.
+Test Suite 'FileManagerUITests.xctest' passed at 2026-12-31 09:31:45.942.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+Test Suite 'Selected tests' passed at 2026-12-31 09:31:45.943.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.003) seconds
+2026-12-31 09:31:46.162 xcodebuild[44925:1115693] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:31:46.165 xcodebuild[44925:1115693] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:31:46.167 xcodebuild[44925:1115693] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:31:46.574 xcodebuild[44925:1115693] [MT] IDETestOperationsObserverDebug: 399.265 elapsed -- Testing started completed.
+2026-12-31 09:31:46.574 xcodebuild[44925:1115693] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2026-12-31 09:31:46.574 xcodebuild[44925:1115693] [MT] IDETestOperationsObserverDebug: 399.265 sec, +399.265 sec -- end
+
+Test session results, code coverage, and logs:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+Failing tests:
+	ComprehensiveShellControlsUITests.testCancellingRenameKeepsOldFolderAndBottomUndoRestoresItsContentsAfterConfirmedRename()
+
+** TEST EXECUTE FAILED **
+
+Testing started

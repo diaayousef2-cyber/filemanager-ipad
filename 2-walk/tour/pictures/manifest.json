@@ -1,0 +1,44 @@
+[
+  {
+    "attachments" : [
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "9F2B46A4-FF1D-4967-91DD-284998A42849.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Resumed private draft_0_1A4BC584-3A63-4FA1-87F4-817E4976A4A4.png",
+        "timestamp" : 1798709088.837
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "C6FD798F-76DF-409C-A626-54C4A301AAE6.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Locked public explorer_0_2237C49D-9DD1-44B0-B75E-CB4E94608FC7.png",
+        "timestamp" : 1798709016.37
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "E114638F-C965-4FF0-ACCB-5A42290D7C25.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Passcode setup_0_CB78D128-257F-4318-A14E-FCB675CD4594.png",
+        "timestamp" : 1798708946.023
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "BAC940E5-0A40-4190-8DE4-028E1F9C8DEC.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Public explorer_0_58163FD4-CAE1-4EBE-88C5-7D32526D4DC8.png",
+        "timestamp" : 1798708872.392
+      }
+    ],
+    "testIdentifier" : "WorkspaceUITests/testConcealedEntryAndUnsavedDraftSurviveBackgroundLock()",
+    "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/WorkspaceUITests/testConcealedEntryAndUnsavedDraftSurviveBackgroundLock"
+  }
+]

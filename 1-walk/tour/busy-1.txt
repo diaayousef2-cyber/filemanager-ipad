@@ -1,0 +1,32 @@
+Analysis of sampling FileManager (pid 82920) every 1 millisecond
+Process:         FileManager [82920]
+Path:            /Users/USER/Library/Developer/CoreSimulator/Devices/AFB5081C-5C5C-4641-9D87-655A12D168E5/data/Containers/Bundle/Application/0753CE8B-5E07-4334-A2A3-537E59E62AAD/FileManager.app/FileManager
+Load Address:    0x104798000
+Identifier:      FileManager
+Version:         ???
+Code Type:       ARM64
+Parent Process:  launchd_sim [4021]
+Target Type:     live task
+
+Date/Time:       2026-12-31 09:08:55.626 +0000
+Launch Time:     2026-12-31 09:08:48.372 +0000
+OS Version:      macOS 27.0.1 (26A434)
+Report Version:  7
+Analysis Tool:   /usr/bin/sample
+
+Physical footprint:         96K
+Physical footprint (peak):  96K
+Idle exit:                  untracked
+----
+
+Call graph:
+    530 Thread_989205: Main Thread   DispatchQueue_<multiple>
+      530 _dyld_start  (in dyld) + 0  [0x104af0bf0]
+
+Total number in stack (recursive counted multiple, when >=5):
+
+Sort by top of stack, same collapsed (when >= 5):
+        _dyld_start  (in dyld)        530
+
+Binary images description not available
+

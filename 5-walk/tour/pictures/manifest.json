@@ -1,0 +1,53 @@
+[
+  {
+    "attachments" : [
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "21514BD2-A3C2-45D7-8A10-C62A69727C5F.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Root of the private library_0_33992D92-4CAF-4107-BF34-A4BE0161F24D.png",
+        "timestamp" : 1798709886.474
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "1C26BF9D-450B-4B06-B0C1-F9A4CDB9BA1A.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Browser with the Files button_0_EE160827-BB63-4B5E-9362-AB43D790D0A6.png",
+        "timestamp" : 1798709809.029
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "AD7E0D12-9BF6-4959-8050-D25DD3B8C06D.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "Settings pushed over the explorer_0_6E1465D2-F646-4AC5-B3E1-6D8B6662631E.png",
+        "timestamp" : 1798709797.756
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "7152577F-EAFB-421A-942E-413437EF8559.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "My Files in List view_0_5A8805C1-FCD5-4740-80C8-C4A88C98AEA6.png",
+        "timestamp" : 1798709776.7
+      },
+      {
+        "configurationName" : "Test Scheme Action",
+        "deviceId" : "AFB5081C-5C5C-4641-9D87-655A12D168E5",
+        "deviceName" : "iPad Pro 11-inch (M5)",
+        "exportedFileName" : "08572B46-0478-4307-885E-B2E8A1F5B0F3.png",
+        "isAssociatedWithFailure" : false,
+        "suggestedHumanReadableName" : "My Files in Icons view_0_1C4DD936-3B45-42F6-90B6-E99F10DE6873.png",
+        "timestamp" : 1798709760.689
+      }
+    ],
+    "testIdentifier" : "ShellUITests/testPlacesAndBrowserButtonReplaceTheSidebar()",
+    "testIdentifierURL" : "test://com.apple.xcode/FileManager/FileManagerUITests/ShellUITests/testPlacesAndBrowserButtonReplaceTheSidebar"
+  }
+]

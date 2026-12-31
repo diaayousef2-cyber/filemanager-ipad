@@ -1,0 +1,10 @@
+Attributes: Button, 0x10a049900, {{514.5, 1122.0}, {66.5, 44.0}}, identifier: 'toast.action', label: 'Undo'
+Element subtree:
+ →Button, 0x10a049900, {{514.5, 1122.0}, {66.5, 44.0}}, identifier: 'toast.action', label: 'Undo'
+Path to element:
+ →Button, 0x10a049900, {{514.5, 1122.0}, {66.5, 44.0}}, identifier: 'toast.action', label: 'Undo'
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  ↪︎Find: Descendants matching type Button
+    ↪︎Find: Elements matching predicate '"toast.action" IN identifiers'
+      ↪︎Find: First Match

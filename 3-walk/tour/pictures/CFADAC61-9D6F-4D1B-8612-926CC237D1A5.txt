@@ -1,0 +1,36 @@
+Attributes: Button, 0x10a049900, {{514.5, 1122.0}, {66.5, 44.0}}, identifier: 'toast.action', label: 'Undo'
+Element subtree:
+ →Button, 0x10a049900, {{514.5, 1122.0}, {66.5, 44.0}}, identifier: 'toast.action', label: 'Undo'
+Path to element:
+ →Button, 0x10a049900, {{514.5, 1122.0}, {66.5, 44.0}}, identifier: 'toast.action', label: 'Undo'
+Query chain:
+ →Find: Target Application 'local.personal.filemanager'
+  Output: {
+    Application, 0x1141b0c80, pid: 47519, label: 'File Manager'
+  }
+  ↪︎Find: Descendants matching type Button
+    Output: {
+      Button, 0x1141b0b40, {{10.0, 32.0}, {44.0, 44.0}}, identifier: 'explorer.browser', label: 'Browser'
+      Button, 0x114185e00, {{70.0, 36.0}, {36.0, 36.0}}, identifier: 'Parent folder', label: 'Parent Folder'
+      Button, 0x1141866c0, {{497.5, 36.0}, {36.0, 36.0}}, label: 'Search'
+      Button, 0x114186800, {{553.5, 36.0}, {37.0, 36.0}}, identifier: 'explorer.add', label: 'Add'
+      Button, 0x114186940, {{606.5, 36.0}, {41.0, 36.0}}, identifier: 'explorer.view', label: 'View options'
+      Button, 0x114186a80, {{663.5, 36.0}, {40.0, 36.0}}, identifier: 'explorer.select', label: 'Select'
+      Button, 0x114186bc0, {{723.5, 36.0}, {42.5, 36.0}}, identifier: 'playlists.open', label: 'Albums'
+      Button, 0x114186d00, {{782.0, 36.0}, {38.0, 36.0}}, identifier: 'OverflowBarButtonItem', label: 'More'
+      Button, 0x1141861c0, {{122.0, 42.0}, {132.0, 36.0}}, label: 'Documents', Disabled
+      Button, 0x114186300, {{122.0, 42.0}, {132.0, 36.0}}, Disabled
+      Button, 0x1141aa6c0, {{417.0, 638.0}, {0.0, 0.0}}, label: 'Find'
+      Button, 0x1141aa800, {{417.0, 638.0}, {0.0, 0.0}}, label: 'Close', Disabled
+      Button, 0x1141c2080, {{24.0, 189.0}, {178.5, 48.0}}, label: 'Folders, 1 item', value: Unfolded
+      Button, 0x1141c1540, {{36.0, 243.0}, {762.0, 44.0}}, label: 'ShellRenamed', value: Folder, 3 items
+      Button, 0x1141c0500, {{24.0, 310.5}, {174.5, 48.0}}, label: 'Photos, 1 item', value: Unfolded
+      Button, 0x1141926c0, {{36.0, 364.5}, {762.0, 44.0}}, label: 'Passport scan with a very long file name that does not fit.jpg', value: Image, 56 kB
+      Button, 0x114193ac0, {{24.0, 432.0}, {151.0, 48.0}}, label: 'Text, 2 items', value: Unfolded
+      Button, 0x1141a8140, {{36.0, 486.0}, {762.0, 44.0}}, label: 'Notes.txt', value: Text, 57 bytes
+      Button, 0x1141a9040, {{36.0, 542.0}, {762.0, 44.0}}, label: 'Reading list.md', value: Text, 27 bytes
+      Button, 0x1141c2940, {{8.0, 137.0}, {95.0, 44.0}}, label: 'My Files'
+      Button, 0x1141c2d00, {{115.5, 137.0}, {98.0, 44.0}}, label: 'Documents', Selected, Disabled
+    }
+    ↪︎Find: Elements matching predicate '"toast.action" IN identifiers'
+      ↪︎Find: First Match

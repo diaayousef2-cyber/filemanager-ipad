@@ -1,0 +1,5 @@
+walk FileManagerUITests/PrivateVaultOwnerFlowsUITests/testTwoOwnerCreatedPrivateLibrariesKeepIdenticallyNamedNotesAndAlbumsSeparate: 65, 697 s
+walk FileManagerUITests/WorkspaceUITests/testConcealedEntryAndUnsavedDraftSurviveBackgroundLock: 0, 299 s
+walk FileManagerUITests/ComprehensiveShellControlsUITests/testCancellingRenameKeepsOldFolderAndBottomUndoRestoresItsContentsAfterConfirmedRename: 65, 418 s
+walk FileManagerUITests/ShellUITests/testHardwareMonitorRemainsVisibleWhenSwitchingScreens: 65, 90 s
+walk FileManagerUITests/ShellUITests/testPlacesAndBrowserButtonReplaceTheSidebar: 0, 215 s

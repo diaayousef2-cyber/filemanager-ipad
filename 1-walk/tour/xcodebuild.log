@@ -1,0 +1,1677 @@
+Command line invocation:
+    /Applications/Xcode_27.1.app/Contents/Developer/usr/bin/xcodebuild test-without-building -xctestrun build/TestDerivedData/Build/Products/FileManager_iphonesimulator27.1-arm64.xctestrun -destination "platform=iOS Simulator,id=AFB5081C-5C5C-4641-9D87-655A12D168E5" -resultBundlePath build/Tour.xcresult -parallel-testing-enabled NO -collect-test-diagnostics never -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 600 "-only-testing:FileManagerUITests/PrivateVaultOwnerFlowsUITests/testTwoOwnerCreatedPrivateLibrariesKeepIdenticallyNamedNotesAndAlbumsSeparate"
+
+Writing result bundle at path:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+2026-12-31 09:08:19.442 xcodebuild[80643:984319] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:08:33.397091+0000 FileManagerUITests-Runner[81149:985451] [Default] Running tests...
+2026-12-31 09:08:33.530413+0000 FileManagerUITests-Runner[81149:985451] [UIKit App Config] Update the Info.plist: Launch screens will soon be required.
+    t =      nans Interface orientation changed to Landscape Right
+Test Suite 'Selected tests' started at 2026-12-31 09:08:41.204.
+Test Suite 'FileManagerUITests.xctest' started at 2026-12-31 09:08:41.205.
+Test Suite 'PrivateVaultOwnerFlowsUITests' started at 2026-12-31 09:08:41.205.
+Test Case '-[FileManagerUITests.PrivateVaultOwnerFlowsUITests testTwoOwnerCreatedPrivateLibrariesKeepIdenticallyNamedNotesAndAlbumsSeparate]' started.
+    t =     0.03s Start Test at 2026-12-31 09:08:41.237
+    t =     0.09s Set Up
+    t =     0.09s Setting device orientation to Landscape Left
+    t =     0.14s     Wait for com.apple.springboard to idle
+    t =     0.21s Open local.personal.filemanager
+    t =     0.21s     Launch local.personal.filemanager
+2026-12-31 09:08:43.082 xcodebuild[80643:984319] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+2026-12-31 09:08:43.082 xcodebuild[80643:984319] [MT] IDELaunchParametersSnapshot: no debugger version
+objc[81149]: Class UIAccessibilityLoaderWebShared is implemented in both /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebKit.axbundle/WebKit (0x101d48398) and /Library/Developer/CoreSimulator/Volumes/iOS_24A434/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 27.0.simruntime/Contents/Resources/RuntimeRoot/System/Library/AccessibilityBundles/WebCore.axbundle/WebCore (0x101e3c310). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+2026-12-31 09:08:43.218 xcodebuild[80643:984319] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+    t =    18.41s         Setting up automation session
+    t =    25.40s         Wait for local.personal.filemanager to idle
+    t =    30.21s Waiting 60.0s for "item.Archive" Any to exist
+    t =    31.32s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Archive" Any`
+    t =    31.32s         Checking existence of `"item.Archive" Any`
+    t =    34.85s Checking existence of `"Parent folder" Button`
+    t =    37.08s Waiting 3.0s for "item.Projects" Any to exist
+    t =    38.09s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Projects" Any`
+    t =    38.09s         Checking existence of `"item.Projects" Any`
+    t =    38.44s Checking existence of `"explorer.items" CollectionView`
+    t =    38.63s Checking existence of `"item.Projects" Any`
+    t =    38.98s Find the "item.Projects" Any
+    t =    39.37s Find the "explorer.items" CollectionView
+    t =    39.64s Find the Target Application 'local.personal.filemanager'
+    t =    39.83s Waiting 9.0s for "item.Projects" Cell to exist
+    t =    40.89s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Projects" Cell`
+    t =    40.89s         Checking existence of `"item.Projects" Cell`
+    t =    41.27s Find the "item.Projects" Cell
+    t =    41.67s Find the Target Application 'local.personal.filemanager'
+    t =    41.85s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 422.0)
+    t =    41.85s     Wait for local.personal.filemanager to idle
+    t =    41.86s     Find the Target Application 'local.personal.filemanager'
+    t =    42.03s     Check for interrupting elements affecting "File Manager" Application
+    t =    42.24s         Wait for com.apple.springboard to idle
+    t =    42.29s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    42.30s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    42.30s     Synthesize event
+    t =    42.31s         Find the Target Application 'local.personal.filemanager'
+    t =    42.50s         Find the Target Application 'local.personal.filemanager'
+    t =    42.68s         Find the Target Application 'local.personal.filemanager'
+    t =    43.14s     Wait for local.personal.filemanager to idle
+    t =    43.50s Checking existence of `"Parent folder" Button`
+    t =    44.32s Waiting 9.0s for "Parent folder" Button to exist
+    t =    45.34s     Checking `Expect predicate `existsNoRetry == 1` for object "Parent folder" Button`
+    t =    45.34s         Checking existence of `"Parent folder" Button`
+    t =    45.54s Find the "Parent folder" Button
+    t =    45.87s Find the Target Application 'local.personal.filemanager'
+    t =    46.15s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (88.0, 54.0)
+    t =    46.15s     Wait for local.personal.filemanager to idle
+    t =    46.15s     Find the Target Application 'local.personal.filemanager'
+    t =    46.32s     Check for interrupting elements affecting "File Manager" Application
+    t =    46.49s         Wait for com.apple.springboard to idle
+    t =    46.53s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    46.53s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    46.53s     Synthesize event
+    t =    46.54s         Find the Target Application 'local.personal.filemanager'
+    t =    46.82s         Find the Target Application 'local.personal.filemanager'
+    t =    47.12s         Find the Target Application 'local.personal.filemanager'
+    t =    47.64s     Wait for local.personal.filemanager to idle
+    t =    48.27s Waiting 3.0s for "item.Pictures" Any to exist
+    t =    49.31s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Pictures" Any`
+    t =    49.31s         Checking existence of `"item.Pictures" Any`
+    t =    49.74s Checking existence of `"explorer.items" CollectionView`
+    t =    50.02s Checking existence of `"item.Pictures" Any`
+    t =    50.45s Find the "item.Pictures" Any
+    t =    50.84s Find the "explorer.items" CollectionView
+    t =    51.10s Find the Target Application 'local.personal.filemanager'
+    t =    51.26s Waiting 9.0s for "item.Pictures" Cell to exist
+    t =    52.29s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Pictures" Cell`
+    t =    52.29s         Checking existence of `"item.Pictures" Cell`
+    t =    52.56s Find the "item.Pictures" Cell
+    t =    52.83s Find the Target Application 'local.personal.filemanager'
+    t =    52.97s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 366.0)
+    t =    52.97s     Wait for local.personal.filemanager to idle
+    t =    52.97s     Find the Target Application 'local.personal.filemanager'
+    t =    53.17s     Check for interrupting elements affecting "File Manager" Application
+    t =    53.37s         Wait for com.apple.springboard to idle
+    t =    53.42s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    53.42s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    53.43s     Synthesize event
+    t =    53.43s         Find the Target Application 'local.personal.filemanager'
+    t =    53.61s         Find the Target Application 'local.personal.filemanager'
+    t =    53.78s         Find the Target Application 'local.personal.filemanager'
+    t =    54.24s     Wait for local.personal.filemanager to idle
+    t =    55.20s Checking existence of `"Parent folder" Button`
+    t =    55.45s Waiting 9.0s for "Parent folder" Button to exist
+    t =    56.49s     Checking `Expect predicate `existsNoRetry == 1` for object "Parent folder" Button`
+    t =    56.49s         Checking existence of `"Parent folder" Button`
+    t =    57.01s Find the "Parent folder" Button
+    t =    57.24s Find the Target Application 'local.personal.filemanager'
+    t =    57.46s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (88.0, 54.0)
+    t =    57.46s     Wait for local.personal.filemanager to idle
+    t =    57.47s     Find the Target Application 'local.personal.filemanager'
+    t =    57.67s     Check for interrupting elements affecting "File Manager" Application
+    t =    57.89s         Wait for com.apple.springboard to idle
+    t =    57.93s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    57.94s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    57.94s     Synthesize event
+    t =    57.95s         Find the Target Application 'local.personal.filemanager'
+    t =    58.14s         Find the Target Application 'local.personal.filemanager'
+    t =    58.34s         Find the Target Application 'local.personal.filemanager'
+    t =    58.85s     Wait for local.personal.filemanager to idle
+    t =    59.02s Waiting 3.0s for "item.Documents" Any to exist
+    t =    60.08s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Documents" Any`
+    t =    60.08s         Checking existence of `"item.Documents" Any`
+    t =    60.47s Checking existence of `"explorer.items" CollectionView`
+    t =    60.70s Checking existence of `"item.Documents" Any`
+    t =    61.40s Find the "item.Documents" Any
+    t =    62.08s Find the "explorer.items" CollectionView
+    t =    62.47s Find the Target Application 'local.personal.filemanager'
+    t =    62.66s Waiting 9.0s for "item.Documents" Cell to exist
+    t =    63.69s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Documents" Cell`
+    t =    63.69s         Checking existence of `"item.Documents" Cell`
+    t =    64.39s Find the "item.Documents" Cell
+    t =    65.07s Find the Target Application 'local.personal.filemanager'
+    t =    65.41s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 254.0)
+    t =    65.41s     Wait for local.personal.filemanager to idle
+    t =    65.41s     Find the Target Application 'local.personal.filemanager'
+    t =    65.63s     Check for interrupting elements affecting "File Manager" Application
+    t =    65.92s         Wait for com.apple.springboard to idle
+    t =    65.98s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    65.98s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    65.99s     Synthesize event
+    t =    66.00s         Find the Target Application 'local.personal.filemanager'
+    t =    66.22s         Find the Target Application 'local.personal.filemanager'
+    t =    66.43s         Find the Target Application 'local.personal.filemanager'
+    t =    67.01s     Wait for local.personal.filemanager to idle
+    t =    67.15s Checking existence of `"Parent folder" Button`
+    t =    68.12s Waiting 9.0s for "Parent folder" Button to exist
+    t =    69.14s     Checking `Expect predicate `existsNoRetry == 1` for object "Parent folder" Button`
+    t =    69.14s         Checking existence of `"Parent folder" Button`
+    t =    69.44s Find the "Parent folder" Button
+    t =    69.76s Find the Target Application 'local.personal.filemanager'
+    t =    69.99s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (88.0, 54.0)
+    t =    69.99s     Wait for local.personal.filemanager to idle
+    t =    70.02s     Find the Target Application 'local.personal.filemanager'
+    t =    70.27s     Check for interrupting elements affecting "File Manager" Application
+    t =    70.55s         Wait for com.apple.springboard to idle
+    t =    70.60s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    70.60s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    70.60s     Synthesize event
+    t =    70.61s         Find the Target Application 'local.personal.filemanager'
+    t =    70.84s         Find the Target Application 'local.personal.filemanager'
+    t =    71.12s         Find the Target Application 'local.personal.filemanager'
+    t =    71.68s     Wait for local.personal.filemanager to idle
+    t =    71.82s Waiting 3.0s for "item.Projects" Any to exist
+    t =    72.84s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Projects" Any`
+    t =    72.85s         Checking existence of `"item.Projects" Any`
+    t =    73.43s Checking existence of `"explorer.items" CollectionView`
+    t =    73.71s Checking existence of `"item.Projects" Any`
+    t =    74.36s Find the "item.Projects" Any
+    t =    75.22s Find the "explorer.items" CollectionView
+    t =    75.57s Find the Target Application 'local.personal.filemanager'
+    t =    75.79s Waiting 9.0s for "item.Projects" Cell to exist
+    t =    76.83s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Projects" Cell`
+    t =    76.83s         Checking existence of `"item.Projects" Cell`
+    t =    77.79s Find the "item.Projects" Cell
+    t =    78.32s Find the Target Application 'local.personal.filemanager'
+    t =    78.49s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 422.0)
+    t =    78.49s     Wait for local.personal.filemanager to idle
+    t =    78.50s     Find the Target Application 'local.personal.filemanager'
+    t =    78.70s     Check for interrupting elements affecting "File Manager" Application
+    t =    79.07s         Wait for com.apple.springboard to idle
+    t =    79.11s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    79.11s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    79.12s     Synthesize event
+    t =    79.13s         Find the Target Application 'local.personal.filemanager'
+    t =    79.30s         Find the Target Application 'local.personal.filemanager'
+    t =    79.51s         Find the Target Application 'local.personal.filemanager'
+    t =    80.00s     Wait for local.personal.filemanager to idle
+    t =    80.04s Checking existence of `"Parent folder" Button`
+    t =    80.79s Waiting 9.0s for "Parent folder" Button to exist
+    t =    81.84s     Checking `Expect predicate `existsNoRetry == 1` for object "Parent folder" Button`
+    t =    81.84s         Checking existence of `"Parent folder" Button`
+    t =    82.16s Find the "Parent folder" Button
+    t =    82.46s Find the Target Application 'local.personal.filemanager'
+    t =    82.66s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (88.0, 54.0)
+    t =    82.66s     Wait for local.personal.filemanager to idle
+    t =    82.67s     Find the Target Application 'local.personal.filemanager'
+    t =    82.90s     Check for interrupting elements affecting "File Manager" Application
+    t =    83.14s         Wait for com.apple.springboard to idle
+    t =    83.18s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    83.18s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    83.19s     Synthesize event
+    t =    83.19s         Find the Target Application 'local.personal.filemanager'
+    t =    83.38s         Find the Target Application 'local.personal.filemanager'
+    t =    83.63s         Find the Target Application 'local.personal.filemanager'
+    t =    84.13s     Wait for local.personal.filemanager to idle
+    t =    84.16s Waiting 3.0s for "item.Downloads" Any to exist
+    t =    85.21s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Downloads" Any`
+    t =    85.21s         Checking existence of `"item.Downloads" Any`
+    t =    85.95s Checking existence of `"explorer.items" CollectionView`
+    t =    86.31s Checking existence of `"item.Downloads" Any`
+    t =    87.23s Find the "item.Downloads" Any
+    t =    88.12s Find the "explorer.items" CollectionView
+    t =    88.58s Find the Target Application 'local.personal.filemanager'
+    t =    88.82s Waiting 9.0s for "item.Downloads" Cell to exist
+    t =    89.83s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Downloads" Cell`
+    t =    89.83s         Checking existence of `"item.Downloads" Cell`
+    t =    90.58s Find the "item.Downloads" Cell
+    t =    91.16s Find the Target Application 'local.personal.filemanager'
+    t =    91.34s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 310.0)
+    t =    91.34s     Wait for local.personal.filemanager to idle
+    t =    91.35s     Find the Target Application 'local.personal.filemanager'
+    t =    91.57s     Check for interrupting elements affecting "File Manager" Application
+    t =    91.80s         Wait for com.apple.springboard to idle
+    t =    91.84s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    91.85s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    91.85s     Synthesize event
+    t =    91.86s         Find the Target Application 'local.personal.filemanager'
+    t =    92.08s         Find the Target Application 'local.personal.filemanager'
+    t =    92.28s         Find the Target Application 'local.personal.filemanager'
+    t =    92.80s     Wait for local.personal.filemanager to idle
+    t =    93.32s Waiting 9.0s for "passcode.key.2" Button to exist
+    t =    94.34s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.2" Button`
+    t =    94.34s         Checking existence of `"passcode.key.2" Button`
+    t =    94.55s Find the "passcode.key.2" Button
+    t =    94.80s Find the Target Application 'local.personal.filemanager'
+    t =    94.97s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 377.1)
+    t =    94.97s     Wait for local.personal.filemanager to idle
+    t =    94.98s     Find the Target Application 'local.personal.filemanager'
+    t =    95.22s     Check for interrupting elements affecting "File Manager" Application
+    t =    95.73s         Wait for com.apple.springboard to idle
+    t =    95.78s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    95.78s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    95.79s     Synthesize event
+    t =    95.80s         Find the Target Application 'local.personal.filemanager'
+    t =    96.07s         Find the Target Application 'local.personal.filemanager'
+    t =    96.27s         Find the Target Application 'local.personal.filemanager'
+    t =    96.71s     Wait for local.personal.filemanager to idle
+    t =    97.46s Waiting 9.0s for "passcode.key.4" Button to exist
+    t =    98.49s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.4" Button`
+    t =    98.49s         Checking existence of `"passcode.key.4" Button`
+    t =    98.79s Find the "passcode.key.4" Button
+    t =    99.08s Find the Target Application 'local.personal.filemanager'
+    t =    99.24s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (516.2, 460.7)
+    t =    99.24s     Wait for local.personal.filemanager to idle
+    t =    99.25s     Find the Target Application 'local.personal.filemanager'
+    t =    99.39s     Check for interrupting elements affecting "File Manager" Application
+    t =    99.68s         Wait for com.apple.springboard to idle
+    t =    99.71s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    99.71s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =    99.72s     Synthesize event
+    t =    99.73s         Find the Target Application 'local.personal.filemanager'
+    t =    99.89s         Find the Target Application 'local.personal.filemanager'
+    t =   100.04s         Find the Target Application 'local.personal.filemanager'
+    t =   100.47s     Wait for local.personal.filemanager to idle
+    t =   101.21s Waiting 9.0s for "passcode.key.6" Button to exist
+    t =   102.23s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.6" Button`
+    t =   102.23s         Checking existence of `"passcode.key.6" Button`
+    t =   102.47s Find the "passcode.key.6" Button
+    t =   102.82s Find the Target Application 'local.personal.filemanager'
+    t =   103.00s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (693.8, 460.7)
+    t =   103.00s     Wait for local.personal.filemanager to idle
+    t =   103.00s     Find the Target Application 'local.personal.filemanager'
+    t =   103.22s     Check for interrupting elements affecting "File Manager" Application
+    t =   103.63s         Wait for com.apple.springboard to idle
+    t =   103.67s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   103.67s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   103.67s     Synthesize event
+    t =   103.68s         Find the Target Application 'local.personal.filemanager'
+    t =   103.83s         Find the Target Application 'local.personal.filemanager'
+    t =   104.03s         Find the Target Application 'local.personal.filemanager'
+    t =   104.52s     Wait for local.personal.filemanager to idle
+    t =   105.23s Waiting 9.0s for "passcode.key.8" Button to exist
+    t =   106.27s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.8" Button`
+    t =   106.27s         Checking existence of `"passcode.key.8" Button`
+    t =   106.89s Find the "passcode.key.8" Button
+    t =   107.38s Find the Target Application 'local.personal.filemanager'
+    t =   107.57s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 544.2)
+    t =   107.57s     Wait for local.personal.filemanager to idle
+    t =   107.58s     Find the Target Application 'local.personal.filemanager'
+    t =   107.79s     Check for interrupting elements affecting "File Manager" Application
+    t =   108.24s         Wait for com.apple.springboard to idle
+    t =   108.28s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   108.28s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   108.29s     Synthesize event
+    t =   108.39s         Find the Target Application 'local.personal.filemanager'
+    t =   108.59s         Find the Target Application 'local.personal.filemanager'
+    t =   108.86s         Find the Target Application 'local.personal.filemanager'
+    t =   109.33s     Wait for local.personal.filemanager to idle
+    t =   110.07s Waiting 9.0s for "passcode.key.1" Button to exist
+    t =   111.09s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.1" Button`
+    t =   111.09s         Checking existence of `"passcode.key.1" Button`
+    t =   111.32s Find the "passcode.key.1" Button
+    t =   111.55s Find the Target Application 'local.personal.filemanager'
+    t =   111.74s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (516.2, 377.1)
+    t =   111.74s     Wait for local.personal.filemanager to idle
+    t =   111.77s     Find the Target Application 'local.personal.filemanager'
+    t =   111.93s     Check for interrupting elements affecting "File Manager" Application
+    t =   112.33s         Wait for com.apple.springboard to idle
+    t =   112.38s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   112.39s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   112.39s     Synthesize event
+    t =   112.41s         Find the Target Application 'local.personal.filemanager'
+    t =   112.62s         Find the Target Application 'local.personal.filemanager'
+    t =   112.83s         Find the Target Application 'local.personal.filemanager'
+    t =   113.28s     Wait for local.personal.filemanager to idle
+    t =   113.99s Waiting 9.0s for "passcode.key.3" Button to exist
+    t =   115.01s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.3" Button`
+    t =   115.01s         Checking existence of `"passcode.key.3" Button`
+    t =   115.45s Find the "passcode.key.3" Button
+    t =   116.25s Find the Target Application 'local.personal.filemanager'
+    t =   116.40s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (693.8, 377.1)
+    t =   116.40s     Wait for local.personal.filemanager to idle
+    t =   116.41s     Find the Target Application 'local.personal.filemanager'
+    t =   116.67s     Check for interrupting elements affecting "File Manager" Application
+    t =   117.19s         Wait for com.apple.springboard to idle
+    t =   117.23s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   117.24s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   117.24s     Synthesize event
+    t =   117.26s         Find the Target Application 'local.personal.filemanager'
+    t =   117.43s         Find the Target Application 'local.personal.filemanager'
+    t =   117.66s         Find the Target Application 'local.personal.filemanager'
+    t =   118.14s     Wait for local.personal.filemanager to idle
+    t =   120.01s Checking existence of `"library.lock" Button`
+    t =   120.93s Checking existence of `"Enter It Again" StaticText`
+    t =   121.28s Checking existence of `"Enter It Again" StaticText`
+    t =   121.54s Waiting 9.0s for "passcode.key.2" Button to exist
+    t =   122.54s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.2" Button`
+    t =   122.54s         Checking existence of `"passcode.key.2" Button`
+    t =   122.71s Find the "passcode.key.2" Button
+    t =   122.86s Find the Target Application 'local.personal.filemanager'
+    t =   123.02s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 347.0)
+    t =   123.02s     Wait for local.personal.filemanager to idle
+    t =   123.02s     Find the Target Application 'local.personal.filemanager'
+    t =   123.23s     Check for interrupting elements affecting "File Manager" Application
+    t =   123.52s         Wait for com.apple.springboard to idle
+    t =   123.56s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   123.56s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   123.57s     Synthesize event
+    t =   123.58s         Find the Target Application 'local.personal.filemanager'
+    t =   123.74s         Find the Target Application 'local.personal.filemanager'
+    t =   123.94s         Find the Target Application 'local.personal.filemanager'
+    t =   124.38s     Wait for local.personal.filemanager to idle
+    t =   125.10s Waiting 9.0s for "passcode.key.4" Button to exist
+    t =   126.14s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.4" Button`
+    t =   126.14s         Checking existence of `"passcode.key.4" Button`
+    t =   126.28s Find the "passcode.key.4" Button
+    t =   126.43s Find the Target Application 'local.personal.filemanager'
+    t =   126.63s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (513.0, 433.5)
+    t =   126.63s     Wait for local.personal.filemanager to idle
+    t =   126.64s     Find the Target Application 'local.personal.filemanager'
+    t =   126.81s     Check for interrupting elements affecting "File Manager" Application
+    t =   127.07s         Wait for com.apple.springboard to idle
+    t =   127.11s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   127.11s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   127.12s     Synthesize event
+    t =   127.13s         Find the Target Application 'local.personal.filemanager'
+    t =   127.34s         Find the Target Application 'local.personal.filemanager'
+    t =   127.61s         Find the Target Application 'local.personal.filemanager'
+    t =   128.05s     Wait for local.personal.filemanager to idle
+    t =   128.77s Waiting 9.0s for "passcode.key.6" Button to exist
+    t =   129.81s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.6" Button`
+    t =   129.81s         Checking existence of `"passcode.key.6" Button`
+    t =   129.98s Find the "passcode.key.6" Button
+    t =   130.20s Find the Target Application 'local.personal.filemanager'
+    t =   130.36s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (697.0, 433.5)
+    t =   130.36s     Wait for local.personal.filemanager to idle
+    t =   130.37s     Find the Target Application 'local.personal.filemanager'
+    t =   130.60s     Check for interrupting elements affecting "File Manager" Application
+    t =   130.94s         Wait for com.apple.springboard to idle
+    t =   130.98s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   130.98s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   130.99s     Synthesize event
+    t =   131.00s         Find the Target Application 'local.personal.filemanager'
+    t =   131.20s         Find the Target Application 'local.personal.filemanager'
+    t =   131.41s         Find the Target Application 'local.personal.filemanager'
+    t =   131.89s     Wait for local.personal.filemanager to idle
+    t =   132.60s Waiting 9.0s for "passcode.key.8" Button to exist
+    t =   133.63s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.8" Button`
+    t =   133.63s         Checking existence of `"passcode.key.8" Button`
+    t =   133.90s Find the "passcode.key.8" Button
+    t =   134.19s Find the Target Application 'local.personal.filemanager'
+    t =   134.35s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 520.0)
+    t =   134.35s     Wait for local.personal.filemanager to idle
+    t =   134.37s     Find the Target Application 'local.personal.filemanager'
+    t =   134.55s     Check for interrupting elements affecting "File Manager" Application
+    t =   134.84s         Wait for com.apple.springboard to idle
+    t =   134.88s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   134.89s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   134.89s     Synthesize event
+    t =   134.90s         Find the Target Application 'local.personal.filemanager'
+    t =   135.09s         Find the Target Application 'local.personal.filemanager'
+    t =   135.29s         Find the Target Application 'local.personal.filemanager'
+    t =   135.71s     Wait for local.personal.filemanager to idle
+    t =   136.45s Waiting 9.0s for "passcode.key.1" Button to exist
+    t =   137.47s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.1" Button`
+    t =   137.48s         Checking existence of `"passcode.key.1" Button`
+    t =   137.65s Find the "passcode.key.1" Button
+    t =   137.90s Find the Target Application 'local.personal.filemanager'
+    t =   138.06s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (513.0, 347.0)
+    t =   138.06s     Wait for local.personal.filemanager to idle
+    t =   138.07s     Find the Target Application 'local.personal.filemanager'
+    t =   138.25s     Check for interrupting elements affecting "File Manager" Application
+    t =   138.63s         Wait for com.apple.springboard to idle
+    t =   138.67s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   138.68s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   138.68s     Synthesize event
+    t =   138.69s         Find the Target Application 'local.personal.filemanager'
+    t =   138.98s         Find the Target Application 'local.personal.filemanager'
+    t =   139.19s         Find the Target Application 'local.personal.filemanager'
+    t =   139.67s     Wait for local.personal.filemanager to idle
+    t =   140.37s Waiting 9.0s for "passcode.key.3" Button to exist
+    t =   141.43s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.3" Button`
+    t =   141.43s         Checking existence of `"passcode.key.3" Button`
+    t =   141.73s Find the "passcode.key.3" Button
+    t =   141.94s Find the Target Application 'local.personal.filemanager'
+    t =   142.09s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (697.0, 347.0)
+    t =   142.09s     Wait for local.personal.filemanager to idle
+    t =   142.10s     Find the Target Application 'local.personal.filemanager'
+    t =   142.24s     Check for interrupting elements affecting "File Manager" Application
+    t =   142.49s         Wait for com.apple.springboard to idle
+    t =   142.52s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   142.53s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   142.53s     Synthesize event
+    t =   142.54s         Find the Target Application 'local.personal.filemanager'
+    t =   142.71s         Find the Target Application 'local.personal.filemanager'
+    t =   142.86s         Find the Target Application 'local.personal.filemanager'
+    t =   143.34s     Wait for local.personal.filemanager to idle
+    t =   144.03s Waiting 20.0s for "library.lock" Button to exist
+    t =   145.09s     Checking `Expect predicate `existsNoRetry == 1` for object "library.lock" Button`
+    t =   145.09s         Checking existence of `"library.lock" Button`
+    t =   145.69s Waiting 15.0s for "item.Public" Any to exist
+    t =   146.70s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Public" Any`
+    t =   146.70s         Checking existence of `"item.Public" Any`
+    t =   147.35s Waiting 9.0s for "explorer.add" Button to exist
+    t =   148.36s     Checking `Expect predicate `existsNoRetry == 1` for object "explorer.add" Button`
+    t =   148.36s         Checking existence of `"explorer.add" Button`
+    t =   148.65s Find the "explorer.add" Button
+    t =   149.01s Find the Target Application 'local.personal.filemanager'
+    t =   149.24s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (883.0, 54.0)
+    t =   149.24s     Wait for local.personal.filemanager to idle
+    t =   149.25s     Find the Target Application 'local.personal.filemanager'
+    t =   149.49s     Check for interrupting elements affecting "File Manager" Application
+    t =   149.69s         Wait for com.apple.springboard to idle
+    t =   149.73s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   149.73s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   149.74s     Synthesize event
+    t =   149.75s         Find the Target Application 'local.personal.filemanager'
+    t =   149.94s         Find the Target Application 'local.personal.filemanager'
+    t =   150.12s         Find the Target Application 'local.personal.filemanager'
+    t =   150.60s     Wait for local.personal.filemanager to idle
+    t =   152.37s Waiting 9.0s for "New Text File" Button to exist
+    t =   153.39s     Checking `Expect predicate `existsNoRetry == 1` for object "New Text File" Button`
+    t =   153.39s         Checking existence of `"New Text File" Button`
+    t =   153.74s Find the "New Text File" Button
+    t =   154.08s Find the Target Application 'local.personal.filemanager'
+    t =   154.21s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (907.0, 97.0)
+    t =   154.21s     Wait for local.personal.filemanager to idle
+    t =   154.23s     Find the Target Application 'local.personal.filemanager'
+    t =   154.37s     Check for interrupting elements affecting "File Manager" Application
+    t =   154.52s         Wait for com.apple.springboard to idle
+    t =   154.56s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   154.57s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   154.57s     Synthesize event
+    t =   154.58s         Find the Target Application 'local.personal.filemanager'
+    t =   154.72s         Find the Target Application 'local.personal.filemanager'
+    t =   154.84s         Find the Target Application 'local.personal.filemanager'
+    t =   155.25s     Wait for local.personal.filemanager to idle
+    t =   158.40s Waiting 8.0s for TextField (First Match) to exist
+    t =   159.43s     Checking `Expect predicate `existsNoRetry == 1` for object TextField (First Match)`
+    t =   159.43s         Checking existence of `TextField (First Match)`
+    t =   159.66s Tap TextField (First Match)[0.90, 0.50]
+    t =   159.66s     Wait for local.personal.filemanager to idle
+    t =   159.67s     Find the TextField (First Match)
+    t =   159.86s     Check for interrupting elements affecting "File name" TextField
+    t =   160.22s         Wait for com.apple.springboard to idle
+    t =   160.28s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   160.28s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   160.30s     Synthesize event
+    t =   160.31s         Find the "File name" TextField
+    t =   160.46s         Find the "File name" TextField
+    t =   160.64s         Find the "File name" TextField
+    t =   161.07s     Wait for local.personal.filemanager to idle
+    t =   161.90s Find the "File name" TextField
+    t =   162.11s Find the "File name" TextField
+    t =   162.27s Type '' into "File name" TextField
+    t =   162.27s     Wait for local.personal.filemanager to idle
+    t =   162.28s     Find the "File name" TextField
+    t =   162.45s     Check for interrupting elements affecting "File name" TextField
+    t =   162.90s         Wait for com.apple.springboard to idle
+    t =   162.97s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   162.97s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   162.98s     Synthesize event
+    t =   163.44s     Wait for local.personal.filemanager to idle
+    t =   163.77s Type 'Daily.txt' into "File name" TextField
+    t =   163.77s     Wait for local.personal.filemanager to idle
+    t =   163.78s     Find the "File name" TextField
+    t =   164.09s     Check for interrupting elements affecting "File name" TextField
+    t =   164.45s         Wait for com.apple.springboard to idle
+    t =   164.50s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   164.50s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   164.51s     Synthesize event
+    t =   165.02s     Wait for local.personal.filemanager to idle
+    t =   165.05s Find the "File name" TextField
+    t =   165.22s Waiting 9.0s for "Create" Button to exist
+    t =   166.25s     Checking `Expect predicate `existsNoRetry == 1` for object "Create" Button`
+    t =   166.26s         Checking existence of `"Create" Button`
+    t =   166.55s Find the "Create" Button
+    t =   166.75s Find the Target Application 'local.personal.filemanager'
+    t =   167.20s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (679.0, 297.0)
+    t =   167.20s     Wait for local.personal.filemanager to idle
+    t =   167.20s     Find the Target Application 'local.personal.filemanager'
+    t =   167.57s     Check for interrupting elements affecting "File Manager" Application
+    t =   168.09s         Wait for com.apple.springboard to idle
+    t =   168.14s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   168.15s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   168.15s     Synthesize event
+    t =   168.17s         Find the Target Application 'local.personal.filemanager'
+    t =   168.50s         Find the Target Application 'local.personal.filemanager'
+    t =   168.84s         Find the Target Application 'local.personal.filemanager'
+    t =   169.44s     Wait for local.personal.filemanager to idle
+    t =   171.33s Waiting 8.0s for "File name" TextField to not exist
+    t =   172.34s     Checking `Expect predicate `existsNoRetry == 0` for object "File name" TextField`
+    t =   172.34s         Checking existence of `"File name" TextField`
+    t =   173.42s Waiting 12.0s for "editor.text" TextView to exist
+    t =   174.44s     Checking `Expect predicate `existsNoRetry == 1` for object "editor.text" TextView`
+    t =   174.44s         Checking existence of `"editor.text" TextView`
+    t =   174.88s Tap "editor.text" TextView
+    t =   174.88s     Wait for local.personal.filemanager to idle
+    t =   174.89s     Find the "editor.text" TextView
+    t =   175.31s     Check for interrupting elements affecting "editor.text" TextView
+    t =   175.59s         Wait for com.apple.springboard to idle
+    t =   175.63s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   175.64s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   175.64s     Synthesize event
+    t =   175.69s         Scroll element to visible
+    t =   175.70s         Find the "editor.text" TextView
+    t =   176.80s         Computed hit point {-1, -1} after scrolling to visible
+    t =   177.13s     Wait for local.personal.filemanager to idle
+    t =   177.91s Type 'Main library' into "editor.text" TextView
+    t =   177.91s     Wait for local.personal.filemanager to idle
+    t =   178.13s     Find the "editor.text" TextView
+    t =   181.73s     Check for interrupting elements affecting "editor.text" TextView
+    t =   182.14s         Wait for com.apple.springboard to idle
+    t =   182.18s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   182.19s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   182.20s     Synthesize event
+    t =   182.85s     Wait for local.personal.filemanager to idle
+    t =   183.89s Checking existence of `"preview.save" Button`
+    t =   186.11s Find the "preview.save" Button
+    t =   187.10s Waiting 9.0s for "preview.save" Button to exist
+    t =   188.14s     Checking `Expect predicate `existsNoRetry == 1` for object "preview.save" Button`
+    t =   188.14s         Checking existence of `"preview.save" Button`
+    t =   189.22s Find the "preview.save" Button
+    t =   190.58s Find the Target Application 'local.personal.filemanager'
+    t =   191.03s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (951.8, 54.0)
+    t =   191.03s     Wait for local.personal.filemanager to idle
+    t =   191.03s     Find the Target Application 'local.personal.filemanager'
+    t =   191.44s     Check for interrupting elements affecting "File Manager" Application
+    t =   191.82s         Wait for com.apple.springboard to idle
+    t =   191.86s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   191.87s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   191.88s     Synthesize event
+    t =   191.91s         Find the Target Application 'local.personal.filemanager'
+    t =   192.25s         Find the Target Application 'local.personal.filemanager'
+    t =   192.55s         Find the Target Application 'local.personal.filemanager'
+    t =   193.20s     Wait for local.personal.filemanager to idle
+    t =   194.99s Checking existence of `"preview.save" Button`
+    t =   195.80s Find the "preview.save" Button
+    t =   196.73s Waiting 9.0s for "preview.done" Button to exist
+    t =   197.76s     Checking `Expect predicate `existsNoRetry == 1` for object "preview.done" Button`
+    t =   197.76s         Checking existence of `"preview.done" Button`
+    t =   198.74s Find the "preview.done" Button
+    t =   199.92s Find the Target Application 'local.personal.filemanager'
+    t =   200.24s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (1126.0, 54.0)
+    t =   200.24s     Wait for local.personal.filemanager to idle
+    t =   200.26s     Find the Target Application 'local.personal.filemanager'
+    t =   200.56s     Check for interrupting elements affecting "File Manager" Application
+    t =   200.91s         Wait for com.apple.springboard to idle
+    t =   200.95s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   200.96s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   200.97s     Synthesize event
+    t =   200.98s         Find the Target Application 'local.personal.filemanager'
+    t =   201.26s         Find the Target Application 'local.personal.filemanager'
+    t =   201.58s         Find the Target Application 'local.personal.filemanager'
+    t =   202.25s     Wait for local.personal.filemanager to idle
+    t =   203.26s Waiting 10.0s for "editor.text" TextView to not exist
+    t =   204.27s     Checking `Expect predicate `existsNoRetry == 0` for object "editor.text" TextView`
+    t =   204.28s         Checking existence of `"editor.text" TextView`
+    t =   205.25s Waiting 10.0s for "item.Daily.txt" Any to exist
+    t =   206.29s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Daily.txt" Any`
+    t =   206.29s         Checking existence of `"item.Daily.txt" Any`
+    t =   207.11s Waiting 9.0s for "playlists.open" Button to exist
+    t =   208.14s     Checking `Expect predicate `existsNoRetry == 1` for object "playlists.open" Button`
+    t =   208.14s         Checking existence of `"playlists.open" Button`
+    t =   208.50s Find the "playlists.open" Button
+    t =   208.75s Find the Target Application 'local.personal.filemanager'
+    t =   208.90s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (1055.8, 54.0)
+    t =   208.90s     Wait for local.personal.filemanager to idle
+    t =   208.91s     Find the Target Application 'local.personal.filemanager'
+    t =   209.11s     Check for interrupting elements affecting "File Manager" Application
+    t =   209.36s         Wait for com.apple.springboard to idle
+    t =   209.41s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   209.41s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   209.42s     Synthesize event
+    t =   209.42s         Find the Target Application 'local.personal.filemanager'
+    t =   209.64s         Find the Target Application 'local.personal.filemanager'
+    t =   209.85s         Find the Target Application 'local.personal.filemanager'
+    t =   210.33s     Wait for local.personal.filemanager to idle
+    t =   211.40s Waiting 9.0s for "explorer.add" Button to exist
+    t =   212.43s     Checking `Expect predicate `existsNoRetry == 1` for object "explorer.add" Button`
+    t =   212.43s         Checking existence of `"explorer.add" Button`
+    t =   212.82s Find the "explorer.add" Button
+    t =   213.09s Find the Target Application 'local.personal.filemanager'
+    t =   213.33s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (883.0, 54.0)
+    t =   213.33s     Wait for local.personal.filemanager to idle
+    t =   213.33s     Find the Target Application 'local.personal.filemanager'
+    t =   213.61s     Check for interrupting elements affecting "File Manager" Application
+    t =   213.87s         Wait for com.apple.springboard to idle
+    t =   213.90s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   213.90s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   213.91s     Synthesize event
+    t =   213.92s         Find the Target Application 'local.personal.filemanager'
+    t =   214.14s         Find the Target Application 'local.personal.filemanager'
+    t =   214.33s         Find the Target Application 'local.personal.filemanager'
+    t =   214.93s     Wait for local.personal.filemanager to idle
+    t =   215.98s Waiting 9.0s for "New Album" Button to exist
+    t =   217.01s     Checking `Expect predicate `existsNoRetry == 1` for object "New Album" Button`
+    t =   217.01s         Checking existence of `"New Album" Button`
+    t =   217.53s Find the "New Album" Button
+    t =   218.24s Find the Target Application 'local.personal.filemanager'
+    t =   218.46s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (907.0, 59.0)
+    t =   218.46s     Wait for local.personal.filemanager to idle
+    t =   218.47s     Find the Target Application 'local.personal.filemanager'
+    t =   218.64s     Check for interrupting elements affecting "File Manager" Application
+    t =   218.87s         Wait for com.apple.springboard to idle
+    t =   218.91s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   218.91s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   218.92s     Synthesize event
+    t =   218.92s         Find the Target Application 'local.personal.filemanager'
+    t =   219.09s         Find the Target Application 'local.personal.filemanager'
+    t =   219.30s         Find the Target Application 'local.personal.filemanager'
+    t =   219.75s     Wait for local.personal.filemanager to idle
+    t =   221.45s Waiting 8.0s for TextField (First Match) to exist
+    t =   222.49s     Checking `Expect predicate `existsNoRetry == 1` for object TextField (First Match)`
+    t =   222.49s         Checking existence of `TextField (First Match)`
+    t =   223.23s Tap TextField (First Match)[0.90, 0.50]
+    t =   223.23s     Wait for local.personal.filemanager to idle
+    t =   223.23s     Find the TextField (First Match)
+    t =   223.62s     Check for interrupting elements affecting "Album name" TextField
+    t =   223.98s         Wait for com.apple.springboard to idle
+    t =   224.02s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   224.03s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   224.04s     Synthesize event
+    t =   224.04s         Find the "Album name" TextField
+    t =   224.62s         Find the "Album name" TextField
+    t =   225.03s         Find the "Album name" TextField
+    t =   226.43s     Wait for local.personal.filemanager to idle
+    t =   227.25s Find the "Album name" TextField
+    t =   227.63s Find the "Album name" TextField
+    t =   228.07s Type 'Main recipes' into "Album name" TextField
+    t =   228.07s     Wait for local.personal.filemanager to idle
+    t =   228.09s     Find the "Album name" TextField
+    t =   228.45s     Check for interrupting elements affecting "Album name" TextField
+    t =   228.83s         Wait for com.apple.springboard to idle
+    t =   228.88s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   228.89s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   228.91s     Synthesize event
+    t =   229.40s     Wait for local.personal.filemanager to idle
+    t =   229.48s Find the "Album name" TextField
+    t =   229.94s Waiting 9.0s for "Create" Button to exist
+    t =   230.99s     Checking `Expect predicate `existsNoRetry == 1` for object "Create" Button`
+    t =   230.99s         Checking existence of `"Create" Button`
+    t =   231.11s Find the "Create" Button
+    t =   231.31s Find the Target Application 'local.personal.filemanager'
+    t =   231.56s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (679.0, 297.0)
+    t =   231.56s     Wait for local.personal.filemanager to idle
+    t =   231.56s     Find the Target Application 'local.personal.filemanager'
+    t =   231.85s     Check for interrupting elements affecting "File Manager" Application
+    t =   232.24s         Wait for com.apple.springboard to idle
+    t =   232.30s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   232.31s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   232.31s     Synthesize event
+    t =   232.32s         Find the Target Application 'local.personal.filemanager'
+    t =   232.58s         Find the Target Application 'local.personal.filemanager'
+    t =   232.91s         Find the Target Application 'local.personal.filemanager'
+    t =   233.59s     Wait for local.personal.filemanager to idle
+    t =   235.35s Waiting 8.0s for "Album name" TextField to not exist
+    t =   236.41s     Checking `Expect predicate `existsNoRetry == 0` for object "Album name" TextField`
+    t =   236.41s         Checking existence of `"Album name" TextField`
+    t =   236.92s Waiting 10.0s for "item.Main recipes" Any to exist
+    t =   237.94s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Main recipes" Any`
+    t =   237.94s         Checking existence of `"item.Main recipes" Any`
+    t =   238.45s Waiting 9.0s for "playlists.open" Button to exist
+    t =   239.49s     Checking `Expect predicate `existsNoRetry == 1` for object "playlists.open" Button`
+    t =   239.49s         Checking existence of `"playlists.open" Button`
+    t =   239.91s Find the "playlists.open" Button
+    t =   240.30s Find the Target Application 'local.personal.filemanager'
+    t =   240.55s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (1055.8, 54.0)
+    t =   240.55s     Wait for local.personal.filemanager to idle
+    t =   240.55s     Find the Target Application 'local.personal.filemanager'
+    t =   240.76s     Check for interrupting elements affecting "File Manager" Application
+    t =   241.05s         Wait for com.apple.springboard to idle
+    t =   241.08s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   241.09s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   241.09s     Synthesize event
+    t =   241.10s         Find the Target Application 'local.personal.filemanager'
+    t =   241.32s         Find the Target Application 'local.personal.filemanager'
+    t =   241.57s         Find the Target Application 'local.personal.filemanager'
+    t =   242.15s     Wait for local.personal.filemanager to idle
+    t =   243.09s Checking existence of `"item.Public" Any`
+    t =   244.32s Checking existence of `"library.lock" Button`
+    t =   244.48s Waiting 9.0s for "place.settings" Button to exist
+    t =   245.49s     Checking `Expect predicate `existsNoRetry == 1` for object "place.settings" Button`
+    t =   245.49s         Checking existence of `"place.settings" Button`
+    t =   246.00s Find the "place.settings" Button
+    t =   246.60s Find the Target Application 'local.personal.filemanager'
+    t =   246.87s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (1171.2, 116.0)
+    t =   246.87s     Wait for local.personal.filemanager to idle
+    t =   246.89s     Find the Target Application 'local.personal.filemanager'
+    t =   247.11s     Check for interrupting elements affecting "File Manager" Application
+    t =   247.38s         Wait for com.apple.springboard to idle
+    t =   247.42s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   247.43s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   247.43s     Synthesize event
+    t =   247.44s         Find the Target Application 'local.personal.filemanager'
+    t =   247.65s         Find the Target Application 'local.personal.filemanager'
+    t =   247.84s         Find the Target Application 'local.personal.filemanager'
+    t =   248.29s     Wait for local.personal.filemanager to idle
+    t =   248.96s Waiting 1.0s for "settings.security" Button to exist
+    t =   249.97s     Checking `Expect predicate `existsNoRetry == 1` for object "settings.security" Button`
+    t =   249.97s         Checking existence of `"settings.security" Button`
+    t =   250.26s     Checking existence of `"settings.security" Button`
+    t =   250.48s Find the "settings.security" Button
+    t =   250.74s Find the Target Application 'local.personal.filemanager'
+    t =   250.86s Waiting 9.0s for "settings.security" Button to exist
+    t =   251.89s     Checking `Expect predicate `existsNoRetry == 1` for object "settings.security" Button`
+    t =   251.89s         Checking existence of `"settings.security" Button`
+    t =   252.05s Find the "settings.security" Button
+    t =   252.20s Find the Target Application 'local.personal.filemanager'
+    t =   252.28s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (345.0, 481.0)
+    t =   252.28s     Wait for local.personal.filemanager to idle
+    t =   252.29s     Find the Target Application 'local.personal.filemanager'
+    t =   252.37s     Check for interrupting elements affecting "File Manager" Application
+    t =   252.47s         Wait for com.apple.springboard to idle
+    t =   252.52s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   252.53s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   252.53s     Synthesize event
+    t =   252.53s         Find the Target Application 'local.personal.filemanager'
+    t =   252.62s         Find the Target Application 'local.personal.filemanager'
+    t =   252.69s         Find the Target Application 'local.personal.filemanager'
+    t =   253.06s     Wait for local.personal.filemanager to idle
+    t =   253.82s Waiting 12.0s for "security.change" Button to exist
+    t =   254.84s     Checking `Expect predicate `existsNoRetry == 1` for object "security.change" Button`
+    t =   254.84s         Checking existence of `"security.change" Button`
+    t =   255.29s Waiting 1.0s for "security.second" Button to exist
+    t =   256.29s     Checking `Expect predicate `existsNoRetry == 1` for object "security.second" Button`
+    t =   256.29s         Checking existence of `"security.second" Button`
+    t =   256.59s         Capturing element debug description
+    t =   256.60s     Checking existence of `"security.second" Button`
+    t =   257.13s Find the "security.second" Button
+    t =   257.68s Find the Target Application 'local.personal.filemanager'
+    t =   257.81s Waiting 9.0s for "security.second" Button to exist
+    t =   258.85s     Checking `Expect predicate `existsNoRetry == 1` for object "security.second" Button`
+    t =   258.85s         Checking existence of `"security.second" Button`
+    t =   259.37s Find the "security.second" Button
+    t =   259.90s Find the Target Application 'local.personal.filemanager'
+    t =   260.00s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 749.5)
+    t =   260.00s     Wait for local.personal.filemanager to idle
+    t =   260.00s     Find the Target Application 'local.personal.filemanager'
+    t =   260.14s     Check for interrupting elements affecting "File Manager" Application
+    t =   260.24s         Wait for com.apple.springboard to idle
+    t =   260.29s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   260.29s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   260.30s     Synthesize event
+    t =   260.30s         Find the Target Application 'local.personal.filemanager'
+    t =   260.39s         Find the Target Application 'local.personal.filemanager'
+    t =   260.49s         Find the Target Application 'local.personal.filemanager'
+    t =   260.90s     Wait for local.personal.filemanager to idle
+    t =   261.26s Waiting 9.0s for "Enter a new passcode" StaticText to exist
+    t =   262.27s     Checking `Expect predicate `existsNoRetry == 1` for object "Enter a new passcode" StaticText`
+    t =   262.27s         Checking existence of `"Enter a new passcode" StaticText`
+    t =   262.90s Waiting 9.0s for "passcode.key.7" Button to exist
+    t =   263.92s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.7" Button`
+    t =   263.92s         Checking existence of `"passcode.key.7" Button`
+    t =   264.59s Find the "passcode.key.7" Button
+    t =   265.18s Find the Target Application 'local.personal.filemanager'
+    t =   265.45s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (523.5, 491.7)
+    t =   265.45s     Wait for local.personal.filemanager to idle
+    t =   265.46s     Find the Target Application 'local.personal.filemanager'
+    t =   265.60s     Check for interrupting elements affecting "File Manager" Application
+    t =   265.77s         Wait for com.apple.springboard to idle
+    t =   265.81s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   265.81s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   265.82s     Synthesize event
+    t =   265.82s         Find the Target Application 'local.personal.filemanager'
+    t =   265.95s         Find the Target Application 'local.personal.filemanager'
+    t =   266.10s         Find the Target Application 'local.personal.filemanager'
+    t =   266.58s     Wait for local.personal.filemanager to idle
+    t =   267.30s Waiting 9.0s for "passcode.key.5" Button to exist
+    t =   268.34s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.5" Button`
+    t =   268.34s         Checking existence of `"passcode.key.5" Button`
+    t =   269.11s Find the "passcode.key.5" Button
+    t =   269.50s Find the Target Application 'local.personal.filemanager'
+    t =   269.64s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 415.0)
+    t =   269.64s     Wait for local.personal.filemanager to idle
+    t =   269.64s     Find the Target Application 'local.personal.filemanager'
+    t =   269.81s     Check for interrupting elements affecting "File Manager" Application
+    t =   269.96s         Wait for com.apple.springboard to idle
+    t =   269.99s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   270.00s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   270.00s     Synthesize event
+    t =   270.01s         Find the Target Application 'local.personal.filemanager'
+    t =   270.14s         Find the Target Application 'local.personal.filemanager'
+    t =   270.29s         Find the Target Application 'local.personal.filemanager'
+    t =   270.72s     Wait for local.personal.filemanager to idle
+    t =   271.42s Waiting 9.0s for "passcode.key.1" Button to exist
+    t =   272.48s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.1" Button`
+    t =   272.48s         Checking existence of `"passcode.key.1" Button`
+    t =   272.77s Find the "passcode.key.1" Button
+    t =   273.04s Find the Target Application 'local.personal.filemanager'
+    t =   273.16s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (523.5, 337.9)
+    t =   273.16s     Wait for local.personal.filemanager to idle
+    t =   273.17s     Find the Target Application 'local.personal.filemanager'
+    t =   273.29s     Check for interrupting elements affecting "File Manager" Application
+    t =   273.45s         Wait for com.apple.springboard to idle
+    t =   273.51s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   273.51s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   273.52s     Synthesize event
+    t =   273.53s         Find the Target Application 'local.personal.filemanager'
+    t =   273.63s         Find the Target Application 'local.personal.filemanager'
+    t =   273.74s         Find the Target Application 'local.personal.filemanager'
+    t =   274.15s     Wait for local.personal.filemanager to idle
+    t =   274.89s Waiting 9.0s for "passcode.key.8" Button to exist
+    t =   275.89s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.8" Button`
+    t =   275.89s         Checking existence of `"passcode.key.8" Button`
+    t =   276.24s Find the "passcode.key.8" Button
+    t =   276.54s Find the Target Application 'local.personal.filemanager'
+    t =   276.67s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 491.7)
+    t =   276.67s     Wait for local.personal.filemanager to idle
+    t =   276.68s     Find the Target Application 'local.personal.filemanager'
+    t =   276.82s     Check for interrupting elements affecting "File Manager" Application
+    t =   276.95s         Wait for com.apple.springboard to idle
+    t =   276.99s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   276.99s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   277.00s     Synthesize event
+    t =   277.01s         Find the Target Application 'local.personal.filemanager'
+    t =   277.11s         Find the Target Application 'local.personal.filemanager'
+    t =   277.23s         Find the Target Application 'local.personal.filemanager'
+    t =   277.65s     Wait for local.personal.filemanager to idle
+    t =   278.39s Waiting 9.0s for "passcode.key.4" Button to exist
+    t =   279.43s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.4" Button`
+    t =   279.43s         Checking existence of `"passcode.key.4" Button`
+    t =   279.75s Find the "passcode.key.4" Button
+    t =   280.09s Find the Target Application 'local.personal.filemanager'
+    t =   280.21s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (523.5, 415.0)
+    t =   280.21s     Wait for local.personal.filemanager to idle
+    t =   280.22s     Find the Target Application 'local.personal.filemanager'
+    t =   280.33s     Check for interrupting elements affecting "File Manager" Application
+    t =   280.47s         Wait for com.apple.springboard to idle
+    t =   280.52s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   280.52s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   280.52s     Synthesize event
+    t =   280.54s         Find the Target Application 'local.personal.filemanager'
+    t =   280.66s         Find the Target Application 'local.personal.filemanager'
+    t =   280.79s         Find the Target Application 'local.personal.filemanager'
+    t =   281.21s     Wait for local.personal.filemanager to idle
+    t =   281.94s Waiting 9.0s for "passcode.key.6" Button to exist
+    t =   282.96s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.6" Button`
+    t =   282.96s         Checking existence of `"passcode.key.6" Button`
+    t =   283.32s Find the "passcode.key.6" Button
+    t =   283.69s Find the Target Application 'local.personal.filemanager'
+    t =   283.81s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (686.5, 415.0)
+    t =   283.81s     Wait for local.personal.filemanager to idle
+    t =   283.81s     Find the Target Application 'local.personal.filemanager'
+    t =   283.92s     Check for interrupting elements affecting "File Manager" Application
+    t =   284.08s         Wait for com.apple.springboard to idle
+    t =   284.13s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   284.13s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   284.14s     Synthesize event
+    t =   284.14s         Find the Target Application 'local.personal.filemanager'
+    t =   284.27s         Find the Target Application 'local.personal.filemanager'
+    t =   284.42s         Find the Target Application 'local.personal.filemanager'
+    t =   284.83s     Wait for local.personal.filemanager to idle
+    t =   285.59s Waiting 9.0s for "Enter the new passcode again" StaticText to exist
+    t =   286.61s     Checking `Expect predicate `existsNoRetry == 1` for object "Enter the new passcode again" StaticText`
+    t =   286.61s         Checking existence of `"Enter the new passcode again" StaticText`
+    t =   286.85s Waiting 9.0s for "passcode.key.7" Button to exist
+    t =   287.90s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.7" Button`
+    t =   287.90s         Checking existence of `"passcode.key.7" Button`
+    t =   288.13s Find the "passcode.key.7" Button
+    t =   288.38s Find the Target Application 'local.personal.filemanager'
+    t =   288.49s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (521.0, 469.0)
+    t =   288.49s     Wait for local.personal.filemanager to idle
+    t =   288.49s     Find the Target Application 'local.personal.filemanager'
+    t =   288.59s     Check for interrupting elements affecting "File Manager" Application
+    t =   288.73s         Wait for com.apple.springboard to idle
+    t =   288.77s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   288.78s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   288.78s     Synthesize event
+    t =   288.79s         Find the Target Application 'local.personal.filemanager'
+    t =   288.90s         Find the Target Application 'local.personal.filemanager'
+    t =   289.08s         Find the Target Application 'local.personal.filemanager'
+    t =   289.51s     Wait for local.personal.filemanager to idle
+    t =   290.24s Waiting 9.0s for "passcode.key.5" Button to exist
+    t =   291.27s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.5" Button`
+    t =   291.28s         Checking existence of `"passcode.key.5" Button`
+    t =   291.53s Find the "passcode.key.5" Button
+    t =   291.75s Find the Target Application 'local.personal.filemanager'
+    t =   291.84s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 389.5)
+    t =   291.84s     Wait for local.personal.filemanager to idle
+    t =   291.85s     Find the Target Application 'local.personal.filemanager'
+    t =   291.99s     Check for interrupting elements affecting "File Manager" Application
+    t =   292.11s         Wait for com.apple.springboard to idle
+    t =   292.15s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   292.16s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   292.16s     Synthesize event
+    t =   292.17s         Find the Target Application 'local.personal.filemanager'
+    t =   292.27s         Find the Target Application 'local.personal.filemanager'
+    t =   292.41s         Find the Target Application 'local.personal.filemanager'
+    t =   292.81s     Wait for local.personal.filemanager to idle
+    t =   293.54s Waiting 9.0s for "passcode.key.1" Button to exist
+    t =   294.56s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.1" Button`
+    t =   294.56s         Checking existence of `"passcode.key.1" Button`
+    t =   294.82s Find the "passcode.key.1" Button
+    t =   295.10s Find the Target Application 'local.personal.filemanager'
+    t =   295.23s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (521.0, 310.5)
+    t =   295.24s     Wait for local.personal.filemanager to idle
+    t =   295.25s     Find the Target Application 'local.personal.filemanager'
+    t =   295.34s     Check for interrupting elements affecting "File Manager" Application
+    t =   295.51s         Wait for com.apple.springboard to idle
+    t =   295.55s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   295.55s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   295.56s     Synthesize event
+    t =   295.57s         Find the Target Application 'local.personal.filemanager'
+    t =   295.69s         Find the Target Application 'local.personal.filemanager'
+    t =   295.82s         Find the Target Application 'local.personal.filemanager'
+    t =   296.23s     Wait for local.personal.filemanager to idle
+    t =   296.93s Waiting 9.0s for "passcode.key.8" Button to exist
+    t =   297.94s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.8" Button`
+    t =   297.94s         Checking existence of `"passcode.key.8" Button`
+    t =   298.23s Find the "passcode.key.8" Button
+    t =   298.55s Find the Target Application 'local.personal.filemanager'
+    t =   298.66s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 469.0)
+    t =   298.66s     Wait for local.personal.filemanager to idle
+    t =   298.67s     Find the Target Application 'local.personal.filemanager'
+    t =   298.77s     Check for interrupting elements affecting "File Manager" Application
+    t =   298.92s         Wait for com.apple.springboard to idle
+    t =   298.98s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   298.98s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   298.99s     Synthesize event
+    t =   298.99s         Find the Target Application 'local.personal.filemanager'
+    t =   299.11s         Find the Target Application 'local.personal.filemanager'
+    t =   299.25s         Find the Target Application 'local.personal.filemanager'
+    t =   299.67s     Wait for local.personal.filemanager to idle
+    t =   300.41s Waiting 9.0s for "passcode.key.4" Button to exist
+    t =   301.41s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.4" Button`
+    t =   301.41s         Checking existence of `"passcode.key.4" Button`
+    t =   301.88s Find the "passcode.key.4" Button
+    t =   302.37s Find the Target Application 'local.personal.filemanager'
+    t =   302.62s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (521.0, 389.5)
+    t =   302.63s     Wait for local.personal.filemanager to idle
+    t =   302.63s     Find the Target Application 'local.personal.filemanager'
+    t =   302.78s     Check for interrupting elements affecting "File Manager" Application
+    t =   302.95s         Wait for com.apple.springboard to idle
+    t =   302.99s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   302.99s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   303.00s     Synthesize event
+    t =   303.00s         Find the Target Application 'local.personal.filemanager'
+    t =   303.16s         Find the Target Application 'local.personal.filemanager'
+    t =   303.33s         Find the Target Application 'local.personal.filemanager'
+    t =   303.76s     Wait for local.personal.filemanager to idle
+    t =   304.49s Waiting 9.0s for "passcode.key.6" Button to exist
+    t =   305.49s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.6" Button`
+    t =   305.49s         Checking existence of `"passcode.key.6" Button`
+    t =   305.81s Find the "passcode.key.6" Button
+    t =   306.34s Find the Target Application 'local.personal.filemanager'
+    t =   306.47s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (689.0, 389.5)
+    t =   306.47s     Wait for local.personal.filemanager to idle
+    t =   306.48s     Find the Target Application 'local.personal.filemanager'
+    t =   306.62s     Check for interrupting elements affecting "File Manager" Application
+    t =   306.77s         Wait for com.apple.springboard to idle
+    t =   306.80s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   306.80s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   306.81s     Synthesize event
+    t =   306.81s         Find the Target Application 'local.personal.filemanager'
+    t =   306.93s         Find the Target Application 'local.personal.filemanager'
+    t =   307.07s         Find the Target Application 'local.personal.filemanager'
+    t =   307.50s     Wait for local.personal.filemanager to idle
+    t =   307.96s Waiting 12.0s for "passcode.key.2" Button to not exist
+    t =   309.01s     Checking `Expect predicate `existsNoRetry == 0` for object "passcode.key.2" Button`
+    t =   309.01s         Checking existence of `"passcode.key.2" Button`
+    t =   310.51s Waiting 9.0s for "page.back" Button to exist
+    t =   311.55s     Checking `Expect predicate `existsNoRetry == 1` for object "page.back" Button`
+    t =   311.55s         Checking existence of `"page.back" Button`
+    t =   311.72s Find the "page.back" Button
+    t =   311.93s Find the Target Application 'local.personal.filemanager'
+    t =   312.05s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (88.0, 54.0)
+    t =   312.05s     Wait for local.personal.filemanager to idle
+    t =   312.06s     Find the Target Application 'local.personal.filemanager'
+    t =   312.18s     Check for interrupting elements affecting "File Manager" Application
+    t =   312.35s         Wait for com.apple.springboard to idle
+    t =   312.41s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   312.41s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   312.42s     Synthesize event
+    t =   312.42s         Find the Target Application 'local.personal.filemanager'
+    t =   312.54s         Find the Target Application 'local.personal.filemanager'
+    t =   312.65s         Find the Target Application 'local.personal.filemanager'
+    t =   313.16s     Wait for local.personal.filemanager to idle
+    t =   314.04s Waiting 9.0s for "settings.files" Button to exist
+    t =   315.06s     Checking `Expect predicate `existsNoRetry == 1` for object "settings.files" Button`
+    t =   315.06s         Checking existence of `"settings.files" Button`
+    t =   315.73s Waiting 9.0s for "page.back" Button to exist
+    t =   316.78s     Checking `Expect predicate `existsNoRetry == 1` for object "page.back" Button`
+    t =   316.79s         Checking existence of `"page.back" Button`
+    t =   317.12s Find the "page.back" Button
+    t =   317.57s Find the Target Application 'local.personal.filemanager'
+    t =   317.78s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (88.0, 54.0)
+    t =   317.79s     Wait for local.personal.filemanager to idle
+    t =   317.79s     Find the Target Application 'local.personal.filemanager'
+    t =   317.93s     Check for interrupting elements affecting "File Manager" Application
+    t =   318.09s         Wait for com.apple.springboard to idle
+    t =   318.12s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   318.12s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   318.13s     Synthesize event
+    t =   318.14s         Find the Target Application 'local.personal.filemanager'
+    t =   318.23s         Find the Target Application 'local.personal.filemanager'
+    t =   318.35s         Find the Target Application 'local.personal.filemanager'
+    t =   318.88s     Wait for local.personal.filemanager to idle
+    t =   319.64s Waiting 12.0s for "item.Public" Any to exist
+    t =   320.68s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Public" Any`
+    t =   320.68s         Checking existence of `"item.Public" Any`
+    t =   321.97s Waiting 9.0s for "library.lock" Button to exist
+    t =   323.00s     Checking `Expect predicate `existsNoRetry == 1` for object "library.lock" Button`
+    t =   323.00s         Checking existence of `"library.lock" Button`
+    t =   323.15s Find the "library.lock" Button
+    t =   323.31s Find the Target Application 'local.personal.filemanager'
+    t =   323.57s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (1178.0, 54.0)
+    t =   323.57s     Wait for local.personal.filemanager to idle
+    t =   323.57s     Find the Target Application 'local.personal.filemanager'
+    t =   323.82s     Check for interrupting elements affecting "File Manager" Application
+    t =   324.11s         Wait for com.apple.springboard to idle
+    t =   324.15s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   324.16s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   324.16s     Synthesize event
+    t =   324.18s         Find the Target Application 'local.personal.filemanager'
+    t =   324.39s         Find the Target Application 'local.personal.filemanager'
+    t =   324.61s         Find the Target Application 'local.personal.filemanager'
+    t =   325.16s     Wait for local.personal.filemanager to idle
+    t =   326.88s Waiting 15.0s for "item.Projects" Any to exist
+    t =   327.94s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Projects" Any`
+    t =   327.94s         Checking existence of `"item.Projects" Any`
+    t =   328.99s Checking existence of `"library.lock" Button`
+    t =   330.90s Checking existence of `"Parent folder" Button`
+    t =   332.65s Waiting 3.0s for "item.Projects" Any to exist
+    t =   333.68s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Projects" Any`
+    t =   333.68s         Checking existence of `"item.Projects" Any`
+    t =   334.85s Checking existence of `"explorer.items" CollectionView`
+    t =   335.36s Checking existence of `"item.Projects" Any`
+    t =   336.44s Find the "item.Projects" Any
+    t =   337.87s Find the "explorer.items" CollectionView
+    t =   338.52s Find the Target Application 'local.personal.filemanager'
+    t =   338.75s Waiting 9.0s for "item.Projects" Cell to exist
+    t =   339.81s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Projects" Cell`
+    t =   339.81s         Checking existence of `"item.Projects" Cell`
+    t =   342.12s Find the "item.Projects" Cell
+    t =   343.29s Find the Target Application 'local.personal.filemanager'
+    t =   343.57s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 422.0)
+    t =   343.57s     Wait for local.personal.filemanager to idle
+    t =   343.57s     Find the Target Application 'local.personal.filemanager'
+    t =   343.80s     Check for interrupting elements affecting "File Manager" Application
+    t =   344.10s         Wait for com.apple.springboard to idle
+    t =   344.14s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   344.15s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   344.15s     Synthesize event
+    t =   344.18s         Find the Target Application 'local.personal.filemanager'
+    t =   344.36s         Find the Target Application 'local.personal.filemanager'
+    t =   344.59s         Find the Target Application 'local.personal.filemanager'
+    t =   345.15s     Wait for local.personal.filemanager to idle
+    t =   345.97s Checking existence of `"Parent folder" Button`
+    t =   346.39s Waiting 9.0s for "Parent folder" Button to exist
+    t =   347.43s     Checking `Expect predicate `existsNoRetry == 1` for object "Parent folder" Button`
+    t =   347.43s         Checking existence of `"Parent folder" Button`
+    t =   347.71s Find the "Parent folder" Button
+    t =   348.08s Find the Target Application 'local.personal.filemanager'
+    t =   348.34s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (88.0, 54.0)
+    t =   348.34s     Wait for local.personal.filemanager to idle
+    t =   348.34s     Find the Target Application 'local.personal.filemanager'
+    t =   348.65s     Check for interrupting elements affecting "File Manager" Application
+    t =   348.92s         Wait for com.apple.springboard to idle
+    t =   348.98s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   348.98s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   348.99s     Synthesize event
+    t =   349.01s         Find the Target Application 'local.personal.filemanager'
+    t =   349.21s         Find the Target Application 'local.personal.filemanager'
+    t =   349.43s         Find the Target Application 'local.personal.filemanager'
+    t =   349.96s     Wait for local.personal.filemanager to idle
+    t =   350.06s Waiting 3.0s for "item.Pictures" Any to exist
+    t =   351.11s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Pictures" Any`
+    t =   351.11s         Checking existence of `"item.Pictures" Any`
+    t =   351.79s Checking existence of `"explorer.items" CollectionView`
+    t =   352.07s Checking existence of `"item.Pictures" Any`
+    t =   352.92s Find the "item.Pictures" Any
+    t =   353.39s Find the "explorer.items" CollectionView
+    t =   353.70s Find the Target Application 'local.personal.filemanager'
+    t =   353.91s Waiting 9.0s for "item.Pictures" Cell to exist
+    t =   354.94s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Pictures" Cell`
+    t =   354.94s         Checking existence of `"item.Pictures" Cell`
+    t =   355.56s Find the "item.Pictures" Cell
+    t =   356.10s Find the Target Application 'local.personal.filemanager'
+    t =   356.30s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 366.0)
+    t =   356.30s     Wait for local.personal.filemanager to idle
+    t =   356.30s     Find the Target Application 'local.personal.filemanager'
+    t =   356.52s     Check for interrupting elements affecting "File Manager" Application
+    t =   356.73s         Wait for com.apple.springboard to idle
+    t =   356.77s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   356.77s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   356.77s     Synthesize event
+    t =   356.78s         Find the Target Application 'local.personal.filemanager'
+    t =   356.95s         Find the Target Application 'local.personal.filemanager'
+    t =   357.15s         Find the Target Application 'local.personal.filemanager'
+    t =   357.65s     Wait for local.personal.filemanager to idle
+    t =   358.48s Checking existence of `"Parent folder" Button`
+    t =   358.91s Waiting 9.0s for "Parent folder" Button to exist
+    t =   359.95s     Checking `Expect predicate `existsNoRetry == 1` for object "Parent folder" Button`
+    t =   359.95s         Checking existence of `"Parent folder" Button`
+    t =   360.28s Find the "Parent folder" Button
+    t =   360.61s Find the Target Application 'local.personal.filemanager'
+    t =   360.88s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (88.0, 54.0)
+    t =   360.88s     Wait for local.personal.filemanager to idle
+    t =   360.89s     Find the Target Application 'local.personal.filemanager'
+    t =   361.13s     Check for interrupting elements affecting "File Manager" Application
+    t =   361.42s         Wait for com.apple.springboard to idle
+    t =   361.47s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   361.47s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   361.47s     Synthesize event
+    t =   361.49s         Find the Target Application 'local.personal.filemanager'
+    t =   361.78s         Find the Target Application 'local.personal.filemanager'
+    t =   362.05s         Find the Target Application 'local.personal.filemanager'
+    t =   362.58s     Wait for local.personal.filemanager to idle
+    t =   362.74s Waiting 3.0s for "item.Documents" Any to exist
+    t =   363.81s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Documents" Any`
+    t =   363.81s         Checking existence of `"item.Documents" Any`
+    t =   364.99s Checking existence of `"explorer.items" CollectionView`
+    t =   365.59s Checking existence of `"item.Documents" Any`
+    t =   366.79s Find the "item.Documents" Any
+    t =   368.15s Find the "explorer.items" CollectionView
+    t =   368.66s Find the Target Application 'local.personal.filemanager'
+    t =   368.84s Waiting 9.0s for "item.Documents" Cell to exist
+    t =   369.89s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Documents" Cell`
+    t =   369.89s         Checking existence of `"item.Documents" Cell`
+    t =   370.48s Find the "item.Documents" Cell
+    t =   370.97s Find the Target Application 'local.personal.filemanager'
+    t =   371.15s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 254.0)
+    t =   371.15s     Wait for local.personal.filemanager to idle
+    t =   371.16s     Find the Target Application 'local.personal.filemanager'
+    t =   371.35s     Check for interrupting elements affecting "File Manager" Application
+    t =   371.56s         Wait for com.apple.springboard to idle
+    t =   371.61s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   371.61s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   371.62s     Synthesize event
+    t =   371.63s         Find the Target Application 'local.personal.filemanager'
+    t =   371.85s         Find the Target Application 'local.personal.filemanager'
+    t =   372.07s         Find the Target Application 'local.personal.filemanager'
+    t =   372.59s     Wait for local.personal.filemanager to idle
+    t =   372.66s Checking existence of `"Parent folder" Button`
+    t =   373.40s Waiting 9.0s for "Parent folder" Button to exist
+    t =   374.41s     Checking `Expect predicate `existsNoRetry == 1` for object "Parent folder" Button`
+    t =   374.41s         Checking existence of `"Parent folder" Button`
+    t =   374.73s Find the "Parent folder" Button
+    t =   374.96s Find the Target Application 'local.personal.filemanager'
+    t =   375.16s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (88.0, 54.0)
+    t =   375.16s     Wait for local.personal.filemanager to idle
+    t =   375.17s     Find the Target Application 'local.personal.filemanager'
+    t =   375.34s     Check for interrupting elements affecting "File Manager" Application
+    t =   375.56s         Wait for com.apple.springboard to idle
+    t =   375.61s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   375.61s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   375.62s     Synthesize event
+    t =   375.64s         Find the Target Application 'local.personal.filemanager'
+    t =   375.84s         Find the Target Application 'local.personal.filemanager'
+    t =   376.05s         Find the Target Application 'local.personal.filemanager'
+    t =   376.54s     Wait for local.personal.filemanager to idle
+    t =   376.77s Waiting 3.0s for "item.Projects" Any to exist
+    t =   377.81s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Projects" Any`
+    t =   377.81s         Checking existence of `"item.Projects" Any`
+    t =   378.24s Checking existence of `"explorer.items" CollectionView`
+    t =   378.53s Checking existence of `"item.Projects" Any`
+    t =   379.11s Find the "item.Projects" Any
+    t =   379.62s Find the "explorer.items" CollectionView
+    t =   379.99s Find the Target Application 'local.personal.filemanager'
+    t =   380.21s Waiting 9.0s for "item.Projects" Cell to exist
+    t =   381.23s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Projects" Cell`
+    t =   381.23s         Checking existence of `"item.Projects" Cell`
+    t =   381.67s Find the "item.Projects" Cell
+    t =   382.15s Find the Target Application 'local.personal.filemanager'
+    t =   382.36s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 422.0)
+    t =   382.37s     Wait for local.personal.filemanager to idle
+    t =   382.37s     Find the Target Application 'local.personal.filemanager'
+    t =   382.59s     Check for interrupting elements affecting "File Manager" Application
+    t =   382.88s         Wait for com.apple.springboard to idle
+    t =   382.92s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   382.92s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   382.93s     Synthesize event
+    t =   382.94s         Find the Target Application 'local.personal.filemanager'
+    t =   383.15s         Find the Target Application 'local.personal.filemanager'
+    t =   383.38s         Find the Target Application 'local.personal.filemanager'
+    t =   383.91s     Wait for local.personal.filemanager to idle
+    t =   384.05s Checking existence of `"Parent folder" Button`
+    t =   384.73s Waiting 9.0s for "Parent folder" Button to exist
+    t =   385.79s     Checking `Expect predicate `existsNoRetry == 1` for object "Parent folder" Button`
+    t =   385.79s         Checking existence of `"Parent folder" Button`
+    t =   386.00s Find the "Parent folder" Button
+    t =   386.20s Find the Target Application 'local.personal.filemanager'
+    t =   386.43s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (88.0, 54.0)
+    t =   386.43s     Wait for local.personal.filemanager to idle
+    t =   386.44s     Find the Target Application 'local.personal.filemanager'
+    t =   386.64s     Check for interrupting elements affecting "File Manager" Application
+    t =   386.93s         Wait for com.apple.springboard to idle
+    t =   386.98s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   386.99s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   387.00s     Synthesize event
+    t =   387.00s         Find the Target Application 'local.personal.filemanager'
+    t =   387.20s         Find the Target Application 'local.personal.filemanager'
+    t =   387.49s         Find the Target Application 'local.personal.filemanager'
+    t =   388.00s     Wait for local.personal.filemanager to idle
+    t =   388.01s Waiting 3.0s for "item.Downloads" Any to exist
+    t =   389.08s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Downloads" Any`
+    t =   389.08s         Checking existence of `"item.Downloads" Any`
+    t =   389.48s Checking existence of `"explorer.items" CollectionView`
+    t =   389.68s Checking existence of `"item.Downloads" Any`
+    t =   390.06s Find the "item.Downloads" Any
+    t =   390.53s Find the "explorer.items" CollectionView
+    t =   390.84s Find the Target Application 'local.personal.filemanager'
+    t =   391.03s Waiting 9.0s for "item.Downloads" Cell to exist
+    t =   392.09s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Downloads" Cell`
+    t =   392.09s         Checking existence of `"item.Downloads" Cell`
+    t =   392.52s Find the "item.Downloads" Cell
+    t =   392.91s Find the Target Application 'local.personal.filemanager'
+    t =   393.08s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 310.0)
+    t =   393.08s     Wait for local.personal.filemanager to idle
+    t =   393.09s     Find the Target Application 'local.personal.filemanager'
+    t =   393.29s     Check for interrupting elements affecting "File Manager" Application
+    t =   393.60s         Wait for com.apple.springboard to idle
+    t =   393.66s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   393.66s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   393.67s     Synthesize event
+    t =   393.69s         Find the Target Application 'local.personal.filemanager'
+    t =   393.89s         Find the Target Application 'local.personal.filemanager'
+    t =   394.09s         Find the Target Application 'local.personal.filemanager'
+    t =   394.56s     Wait for local.personal.filemanager to idle
+    t =   394.78s Waiting 9.0s for "passcode.key.7" Button to exist
+    t =   395.82s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.7" Button`
+    t =   395.82s         Checking existence of `"passcode.key.7" Button`
+    t =   395.95s Find the "passcode.key.7" Button
+    t =   396.07s Find the Target Application 'local.personal.filemanager'
+    t =   396.27s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (513.0, 510.0)
+    t =   396.27s     Wait for local.personal.filemanager to idle
+    t =   396.28s     Find the Target Application 'local.personal.filemanager'
+    t =   396.55s     Check for interrupting elements affecting "File Manager" Application
+    t =   396.85s         Wait for com.apple.springboard to idle
+    t =   396.91s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   396.92s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   396.92s     Synthesize event
+    t =   396.94s         Find the Target Application 'local.personal.filemanager'
+    t =   397.05s         Find the Target Application 'local.personal.filemanager'
+    t =   397.24s         Find the Target Application 'local.personal.filemanager'
+    t =   397.73s     Wait for local.personal.filemanager to idle
+    t =   398.45s Waiting 9.0s for "passcode.key.5" Button to exist
+    t =   399.49s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.5" Button`
+    t =   399.49s         Checking existence of `"passcode.key.5" Button`
+    t =   399.64s Find the "passcode.key.5" Button
+    t =   399.72s Find the Target Application 'local.personal.filemanager'
+    t =   399.89s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 423.5)
+    t =   399.89s     Wait for local.personal.filemanager to idle
+    t =   399.90s     Find the Target Application 'local.personal.filemanager'
+    t =   400.05s     Check for interrupting elements affecting "File Manager" Application
+    t =   400.29s         Wait for com.apple.springboard to idle
+    t =   400.33s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   400.33s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   400.34s     Synthesize event
+    t =   400.35s         Find the Target Application 'local.personal.filemanager'
+    t =   400.50s         Find the Target Application 'local.personal.filemanager'
+    t =   400.70s         Find the Target Application 'local.personal.filemanager'
+    t =   401.19s     Wait for local.personal.filemanager to idle
+    t =   401.90s Waiting 9.0s for "passcode.key.1" Button to exist
+    t =   402.92s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.1" Button`
+    t =   402.92s         Checking existence of `"passcode.key.1" Button`
+    t =   403.05s Find the "passcode.key.1" Button
+    t =   403.15s Find the Target Application 'local.personal.filemanager'
+    t =   403.31s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (513.0, 337.5)
+    t =   403.31s     Wait for local.personal.filemanager to idle
+    t =   403.32s     Find the Target Application 'local.personal.filemanager'
+    t =   403.51s     Check for interrupting elements affecting "File Manager" Application
+    t =   403.84s         Wait for com.apple.springboard to idle
+    t =   403.89s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   403.89s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   403.90s     Synthesize event
+    t =   403.91s         Find the Target Application 'local.personal.filemanager'
+    t =   404.20s         Find the Target Application 'local.personal.filemanager'
+    t =   404.41s         Find the Target Application 'local.personal.filemanager'
+    t =   404.86s     Wait for local.personal.filemanager to idle
+    t =   405.57s Waiting 9.0s for "passcode.key.8" Button to exist
+    t =   406.61s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.8" Button`
+    t =   406.61s         Checking existence of `"passcode.key.8" Button`
+    t =   406.96s Find the "passcode.key.8" Button
+    t =   407.25s Find the Target Application 'local.personal.filemanager'
+    t =   407.40s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (605.0, 510.0)
+    t =   407.40s     Wait for local.personal.filemanager to idle
+    t =   407.41s     Find the Target Application 'local.personal.filemanager'
+    t =   407.66s     Check for interrupting elements affecting "File Manager" Application
+    t =   407.95s         Wait for com.apple.springboard to idle
+    t =   407.98s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   407.99s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   407.99s     Synthesize event
+    t =   408.00s         Find the Target Application 'local.personal.filemanager'
+    t =   408.23s         Find the Target Application 'local.personal.filemanager'
+    t =   408.42s         Find the Target Application 'local.personal.filemanager'
+    t =   408.94s     Wait for local.personal.filemanager to idle
+    t =   409.65s Waiting 9.0s for "passcode.key.4" Button to exist
+    t =   410.69s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.4" Button`
+    t =   410.69s         Checking existence of `"passcode.key.4" Button`
+    t =   411.19s Find the "passcode.key.4" Button
+    t =   411.75s Find the Target Application 'local.personal.filemanager'
+    t =   411.97s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (513.0, 423.5)
+    t =   411.97s     Wait for local.personal.filemanager to idle
+    t =   411.98s     Find the Target Application 'local.personal.filemanager'
+    t =   412.29s     Check for interrupting elements affecting "File Manager" Application
+    t =   412.78s         Wait for com.apple.springboard to idle
+    t =   412.81s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   412.81s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   412.82s     Synthesize event
+    t =   412.84s         Find the Target Application 'local.personal.filemanager'
+    t =   413.03s         Find the Target Application 'local.personal.filemanager'
+    t =   413.26s         Find the Target Application 'local.personal.filemanager'
+    t =   413.76s     Wait for local.personal.filemanager to idle
+    t =   414.47s Waiting 9.0s for "passcode.key.6" Button to exist
+    t =   415.49s     Checking `Expect predicate `existsNoRetry == 1` for object "passcode.key.6" Button`
+    t =   415.49s         Checking existence of `"passcode.key.6" Button`
+    t =   416.05s Find the "passcode.key.6" Button
+    t =   416.93s Find the Target Application 'local.personal.filemanager'
+    t =   417.15s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (697.0, 423.5)
+    t =   417.15s     Wait for local.personal.filemanager to idle
+    t =   417.17s     Find the Target Application 'local.personal.filemanager'
+    t =   417.42s     Check for interrupting elements affecting "File Manager" Application
+    t =   418.00s         Wait for com.apple.springboard to idle
+    t =   418.04s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   418.05s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   418.05s     Synthesize event
+    t =   418.11s         Find the Target Application 'local.personal.filemanager'
+    t =   418.28s         Find the Target Application 'local.personal.filemanager'
+    t =   418.53s         Find the Target Application 'local.personal.filemanager'
+    t =   419.24s     Wait for local.personal.filemanager to idle
+    t =   419.96s Waiting 16.0s for "library.lock" Button to exist
+    t =   421.02s     Checking `Expect predicate `existsNoRetry == 1` for object "library.lock" Button`
+    t =   421.02s         Checking existence of `"library.lock" Button`
+    t =   421.21s Waiting 12.0s for "item.Public" Any to exist
+    t =   422.23s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Public" Any`
+    t =   422.23s         Checking existence of `"item.Public" Any`
+    t =   423.14s Checking existence of `"item.Daily.txt" Any`
+    t =   424.21s Waiting 9.0s for "explorer.add" Button to exist
+    t =   425.23s     Checking `Expect predicate `existsNoRetry == 1` for object "explorer.add" Button`
+    t =   425.23s         Checking existence of `"explorer.add" Button`
+    t =   425.77s Find the "explorer.add" Button
+    t =   426.25s Find the Target Application 'local.personal.filemanager'
+    t =   426.48s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (883.0, 54.0)
+    t =   426.48s     Wait for local.personal.filemanager to idle
+    t =   426.49s     Find the Target Application 'local.personal.filemanager'
+    t =   426.71s     Check for interrupting elements affecting "File Manager" Application
+    t =   426.99s         Wait for com.apple.springboard to idle
+    t =   427.03s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   427.04s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   427.05s     Synthesize event
+    t =   427.07s         Find the Target Application 'local.personal.filemanager'
+    t =   427.28s         Find the Target Application 'local.personal.filemanager'
+    t =   427.50s         Find the Target Application 'local.personal.filemanager'
+    t =   427.99s     Wait for local.personal.filemanager to idle
+    t =   428.96s Waiting 9.0s for "New Text File" Button to exist
+    t =   430.01s     Checking `Expect predicate `existsNoRetry == 1` for object "New Text File" Button`
+    t =   430.01s         Checking existence of `"New Text File" Button`
+    t =   430.32s Find the "New Text File" Button
+    t =   430.68s Find the Target Application 'local.personal.filemanager'
+    t =   430.84s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (908.0, 97.0)
+    t =   430.84s     Wait for local.personal.filemanager to idle
+    t =   430.84s     Find the Target Application 'local.personal.filemanager'
+    t =   431.00s     Check for interrupting elements affecting "File Manager" Application
+    t =   431.20s         Wait for com.apple.springboard to idle
+    t =   431.25s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   431.25s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   431.26s     Synthesize event
+    t =   431.28s         Find the Target Application 'local.personal.filemanager'
+    t =   431.43s         Find the Target Application 'local.personal.filemanager'
+    t =   431.58s         Find the Target Application 'local.personal.filemanager'
+    t =   432.03s     Wait for local.personal.filemanager to idle
+    t =   434.14s Waiting 8.0s for TextField (First Match) to exist
+    t =   435.14s     Checking `Expect predicate `existsNoRetry == 1` for object TextField (First Match)`
+    t =   435.14s         Checking existence of `TextField (First Match)`
+    t =   435.38s Tap TextField (First Match)[0.90, 0.50]
+    t =   435.38s     Wait for local.personal.filemanager to idle
+    t =   435.39s     Find the TextField (First Match)
+    t =   435.62s     Check for interrupting elements affecting "File name" TextField
+    t =   436.01s         Wait for com.apple.springboard to idle
+    t =   436.17s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   436.17s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   436.18s     Synthesize event
+    t =   436.20s         Find the "File name" TextField
+    t =   436.83s         Find the "File name" TextField
+    t =   437.20s         Find the "File name" TextField
+    t =   438.07s     Wait for local.personal.filemanager to idle
+    t =   438.90s Find the "File name" TextField
+    t =   439.29s Find the "File name" TextField
+    t =   439.74s Type '' into "File name" TextField
+    t =   439.74s     Wait for local.personal.filemanager to idle
+    t =   439.78s     Find the "File name" TextField
+    t =   440.18s     Check for interrupting elements affecting "File name" TextField
+    t =   440.61s         Wait for com.apple.springboard to idle
+    t =   440.66s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   440.67s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   440.67s     Synthesize event
+    t =   441.12s     Wait for local.personal.filemanager to idle
+    t =   441.34s Type 'Daily.txt' into "File name" TextField
+    t =   441.34s     Wait for local.personal.filemanager to idle
+    t =   441.38s     Find the "File name" TextField
+    t =   441.93s     Check for interrupting elements affecting "File name" TextField
+    t =   442.26s         Wait for com.apple.springboard to idle
+    t =   442.31s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   442.31s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   442.32s     Synthesize event
+    t =   442.72s     Wait for local.personal.filemanager to idle
+    t =   442.73s Find the "File name" TextField
+    t =   443.12s Waiting 9.0s for "Create" Button to exist
+    t =   444.16s     Checking `Expect predicate `existsNoRetry == 1` for object "Create" Button`
+    t =   444.16s         Checking existence of `"Create" Button`
+    t =   444.34s Find the "Create" Button
+    t =   444.59s Find the Target Application 'local.personal.filemanager'
+    t =   444.78s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (679.0, 297.0)
+    t =   444.78s     Wait for local.personal.filemanager to idle
+    t =   444.79s     Find the Target Application 'local.personal.filemanager'
+    t =   445.05s     Check for interrupting elements affecting "File Manager" Application
+    t =   445.37s         Wait for com.apple.springboard to idle
+    t =   445.42s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   445.42s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   445.43s     Synthesize event
+    t =   445.43s         Find the Target Application 'local.personal.filemanager'
+    t =   445.70s         Find the Target Application 'local.personal.filemanager'
+    t =   445.95s         Find the Target Application 'local.personal.filemanager'
+    t =   446.49s     Wait for local.personal.filemanager to idle
+    t =   448.20s Waiting 8.0s for "File name" TextField to not exist
+    t =   449.24s     Checking `Expect predicate `existsNoRetry == 0` for object "File name" TextField`
+    t =   449.24s         Checking existence of `"File name" TextField`
+    t =   450.09s Waiting 12.0s for "editor.text" TextView to exist
+    t =   451.14s     Checking `Expect predicate `existsNoRetry == 1` for object "editor.text" TextView`
+    t =   451.14s         Checking existence of `"editor.text" TextView`
+    t =   451.65s Tap "editor.text" TextView
+    t =   451.65s     Wait for local.personal.filemanager to idle
+    t =   451.66s     Find the "editor.text" TextView
+    t =   452.11s     Check for interrupting elements affecting "editor.text" TextView
+    t =   452.43s         Wait for com.apple.springboard to idle
+    t =   452.47s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   452.48s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   452.48s     Synthesize event
+    t =   452.54s         Scroll element to visible
+    t =   452.56s         Find the "editor.text" TextView
+    t =   453.05s         Computed hit point {-1, -1} after scrolling to visible
+    t =   453.48s     Wait for local.personal.filemanager to idle
+    t =   453.79s Type 'Second library' into "editor.text" TextView
+    t =   453.79s     Wait for local.personal.filemanager to idle
+    t =   454.15s     Find the "editor.text" TextView
+    t =   455.15s     Check for interrupting elements affecting "editor.text" TextView
+    t =   455.73s         Wait for com.apple.springboard to idle
+    t =   455.80s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   455.82s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   455.83s     Synthesize event
+    t =   456.35s     Wait for local.personal.filemanager to idle
+    t =   457.37s Checking existence of `"preview.save" Button`
+    t =   458.66s Find the "preview.save" Button
+    t =   459.46s Waiting 9.0s for "preview.save" Button to exist
+    t =   460.49s     Checking `Expect predicate `existsNoRetry == 1` for object "preview.save" Button`
+    t =   460.49s         Checking existence of `"preview.save" Button`
+    t =   461.32s Find the "preview.save" Button
+    t =   462.92s Find the Target Application 'local.personal.filemanager'
+    t =   463.27s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (951.8, 54.0)
+    t =   463.27s     Wait for local.personal.filemanager to idle
+    t =   463.27s     Find the Target Application 'local.personal.filemanager'
+    t =   463.75s     Check for interrupting elements affecting "File Manager" Application
+    t =   464.08s         Wait for com.apple.springboard to idle
+    t =   464.14s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   464.15s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   464.15s     Synthesize event
+    t =   464.18s         Find the Target Application 'local.personal.filemanager'
+    t =   464.51s         Find the Target Application 'local.personal.filemanager'
+    t =   464.87s         Find the Target Application 'local.personal.filemanager'
+    t =   465.47s     Wait for local.personal.filemanager to idle
+    t =   467.24s Checking existence of `"preview.save" Button`
+    t =   468.37s Find the "preview.save" Button
+    t =   469.72s Waiting 9.0s for "preview.done" Button to exist
+    t =   470.77s     Checking `Expect predicate `existsNoRetry == 1` for object "preview.done" Button`
+    t =   470.77s         Checking existence of `"preview.done" Button`
+    t =   472.01s Find the "preview.done" Button
+    t =   472.98s Find the Target Application 'local.personal.filemanager'
+    t =   473.32s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (1126.0, 54.0)
+    t =   473.32s     Wait for local.personal.filemanager to idle
+    t =   473.33s     Find the Target Application 'local.personal.filemanager'
+    t =   473.70s     Check for interrupting elements affecting "File Manager" Application
+    t =   474.16s         Wait for com.apple.springboard to idle
+    t =   474.22s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   474.23s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   474.24s     Synthesize event
+    t =   474.26s         Find the Target Application 'local.personal.filemanager'
+    t =   474.56s         Find the Target Application 'local.personal.filemanager'
+    t =   474.91s         Find the Target Application 'local.personal.filemanager'
+    t =   475.63s     Wait for local.personal.filemanager to idle
+    t =   476.71s Waiting 10.0s for "editor.text" TextView to not exist
+    t =   477.74s     Checking `Expect predicate `existsNoRetry == 0` for object "editor.text" TextView`
+    t =   477.75s         Checking existence of `"editor.text" TextView`
+    t =   478.10s Waiting 10.0s for "item.Daily.txt" Any to exist
+    t =   479.14s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Daily.txt" Any`
+    t =   479.14s         Checking existence of `"item.Daily.txt" Any`
+    t =   479.63s Waiting 9.0s for "playlists.open" Button to exist
+    t =   480.69s     Checking `Expect predicate `existsNoRetry == 1` for object "playlists.open" Button`
+    t =   480.69s         Checking existence of `"playlists.open" Button`
+    t =   481.26s Find the "playlists.open" Button
+    t =   481.65s Find the Target Application 'local.personal.filemanager'
+    t =   481.87s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (1055.8, 54.0)
+    t =   481.87s     Wait for local.personal.filemanager to idle
+    t =   481.88s     Find the Target Application 'local.personal.filemanager'
+    t =   482.13s     Check for interrupting elements affecting "File Manager" Application
+    t =   482.48s         Wait for com.apple.springboard to idle
+    t =   482.52s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   482.52s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   482.53s     Synthesize event
+    t =   482.53s         Find the Target Application 'local.personal.filemanager'
+    t =   482.75s         Find the Target Application 'local.personal.filemanager'
+    t =   482.97s         Find the Target Application 'local.personal.filemanager'
+    t =   483.51s     Wait for local.personal.filemanager to idle
+    t =   484.54s Waiting 8.0s for "explorer.add" Button to exist
+    t =   485.54s     Checking `Expect predicate `existsNoRetry == 1` for object "explorer.add" Button`
+    t =   485.54s         Checking existence of `"explorer.add" Button`
+    t =   486.11s Checking existence of `"item.Main recipes" Any`
+    t =   488.90s Waiting 9.0s for "explorer.add" Button to exist
+    t =   489.96s     Checking `Expect predicate `existsNoRetry == 1` for object "explorer.add" Button`
+    t =   489.96s         Checking existence of `"explorer.add" Button`
+    t =   490.69s Find the "explorer.add" Button
+    t =   491.42s Find the Target Application 'local.personal.filemanager'
+    t =   491.76s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (883.0, 54.0)
+    t =   491.76s     Wait for local.personal.filemanager to idle
+    t =   491.77s     Find the Target Application 'local.personal.filemanager'
+    t =   492.07s     Check for interrupting elements affecting "File Manager" Application
+    t =   492.40s         Wait for com.apple.springboard to idle
+    t =   492.44s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   492.45s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   492.46s     Synthesize event
+    t =   492.47s         Find the Target Application 'local.personal.filemanager'
+    t =   492.81s         Find the Target Application 'local.personal.filemanager'
+    t =   493.20s         Find the Target Application 'local.personal.filemanager'
+    t =   493.90s     Wait for local.personal.filemanager to idle
+    t =   494.95s Waiting 9.0s for "New Album" Button to exist
+    t =   495.99s     Checking `Expect predicate `existsNoRetry == 1` for object "New Album" Button`
+    t =   496.00s         Checking existence of `"New Album" Button`
+    t =   496.84s Find the "New Album" Button
+    t =   497.67s Find the Target Application 'local.personal.filemanager'
+    t =   497.91s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (907.0, 59.0)
+    t =   497.91s     Wait for local.personal.filemanager to idle
+    t =   497.92s     Find the Target Application 'local.personal.filemanager'
+    t =   498.14s     Check for interrupting elements affecting "File Manager" Application
+    t =   498.35s         Wait for com.apple.springboard to idle
+    t =   498.41s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   498.42s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   498.42s     Synthesize event
+    t =   498.43s         Find the Target Application 'local.personal.filemanager'
+    t =   498.59s         Find the Target Application 'local.personal.filemanager'
+    t =   498.75s         Find the Target Application 'local.personal.filemanager'
+    t =   499.32s     Wait for local.personal.filemanager to idle
+    t =   501.27s Waiting 8.0s for TextField (First Match) to exist
+    t =   502.29s     Checking `Expect predicate `existsNoRetry == 1` for object TextField (First Match)`
+    t =   502.29s         Checking existence of `TextField (First Match)`
+    t =   502.54s Tap TextField (First Match)[0.90, 0.50]
+    t =   502.54s     Wait for local.personal.filemanager to idle
+    t =   502.54s     Find the TextField (First Match)
+    t =   502.83s     Check for interrupting elements affecting "Album name" TextField
+    t =   503.27s         Wait for com.apple.springboard to idle
+    t =   503.33s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   503.34s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   503.34s     Synthesize event
+    t =   503.34s         Find the "Album name" TextField
+    t =   503.65s         Find the "Album name" TextField
+    t =   503.87s         Find the "Album name" TextField
+    t =   504.49s     Wait for local.personal.filemanager to idle
+    t =   505.30s Find the "Album name" TextField
+    t =   505.70s Find the "Album name" TextField
+    t =   505.97s Type 'Second recipes' into "Album name" TextField
+    t =   505.97s     Wait for local.personal.filemanager to idle
+    t =   505.98s     Find the "Album name" TextField
+    t =   506.25s     Check for interrupting elements affecting "Album name" TextField
+    t =   506.72s         Wait for com.apple.springboard to idle
+    t =   506.77s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   506.78s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   506.79s     Synthesize event
+    t =   507.26s     Wait for local.personal.filemanager to idle
+    t =   507.33s Find the "Album name" TextField
+    t =   507.61s Waiting 9.0s for "Create" Button to exist
+    t =   508.68s     Checking `Expect predicate `existsNoRetry == 1` for object "Create" Button`
+    t =   508.68s         Checking existence of `"Create" Button`
+    t =   509.22s Find the "Create" Button
+    t =   509.61s Find the Target Application 'local.personal.filemanager'
+    t =   510.03s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (679.0, 297.0)
+    t =   510.03s     Wait for local.personal.filemanager to idle
+    t =   510.04s     Find the Target Application 'local.personal.filemanager'
+    t =   510.35s     Check for interrupting elements affecting "File Manager" Application
+    t =   510.91s         Wait for com.apple.springboard to idle
+    t =   510.96s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   510.96s Ignoring failure to get hierarchy for remote element in process 83445 (Error getting main window kAXErrorServerNotFound)
+    t =   510.97s     Synthesize event
+    t =   510.98s         Find the Target Application 'local.personal.filemanager'
+    t =   511.30s         Find the Target Application 'local.personal.filemanager'
+    t =   511.64s         Find the Target Application 'local.personal.filemanager'
+    t =   512.27s     Wait for local.personal.filemanager to idle
+    t =   572.31s App animations complete notification not received, will attempt to continue.
+    t =   572.34s Waiting 8.0s for "Album name" TextField to not exist
+    t =   573.34s     Checking `Expect predicate `existsNoRetry == 0` for object "Album name" TextField`
+    t =   573.34s         Checking existence of `"Album name" TextField`
+    t =   574.14s Waiting 9.0s for "item.Second recipes" Any to exist
+    t =   575.17s     Checking `Expect predicate `existsNoRetry == 1` for object "item.Second recipes" Any`
+    t =   575.17s         Checking existence of `"item.Second recipes" Any`
+    t =   576.38s Waiting 9.0s for "playlists.open" Button to exist
+    t =   577.41s     Checking `Expect predicate `existsNoRetry == 1` for object "playlists.open" Button`
+    t =   577.41s         Checking existence of `"playlists.open" Button`
+    t =   577.82s Find the "playlists.open" Button
+    t =   578.23s Find the Target Application 'local.personal.filemanager'
+    t =   578.46s Tap Target Application 'local.personal.filemanager'[0.00, 0.00] -> (1055.8, 54.0)
+    t =   578.46s     Wait for local.personal.filemanager to idle
+Test Case '-[FileManagerUITests.PrivateVaultOwnerFlowsUITests testTwoOwnerCreatedPrivateLibrariesKeepIdenticallyNamedNotesAndAlbumsSeparate]' exceeded execution time allowance of 10 minutes. The test may have hung; check Xcode's test report for additional diagnostics. If the test requires additional time, use -[XCTestCase executionTimeAllowance] or one of xcodebuild's command-line overrides.
+
+
+*** If you believe this error represents a bug, please attach the result bundle at /Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+2026-12-31 09:19:17.585 xcodebuild[80643:984319] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:19:17.587 xcodebuild[80643:984319] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:19:17.958 xcodebuild[80643:984319] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:19:19.194 xcodebuild[80643:984319] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:19:19.199 xcodebuild[80643:984319] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:19:19.201 xcodebuild[80643:984319] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:19:19.231 xcodebuild[80643:984319] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:19:31.900005+0000 FileManagerUITests-Runner[25208:1074284] [Default] Running tests...
+2026-12-31 09:19:32.093151+0000 FileManagerUITests-Runner[25208:1074284] [UIKit App Config] Update the Info.plist: Launch screens will soon be required.
+    t =      nans Interface orientation changed to Landscape Right
+
+Restarting after unexpected exit, crash, or test timeout; summary will include totals from previous launches.
+
+Test Suite 'Selected tests' started at 2026-12-31 09:19:41.634.
+Test Suite 'FileManagerUITests.xctest' started at 2026-12-31 09:19:41.635.
+Test Suite 'FileManagerUITests.xctest' passed at 2026-12-31 09:19:41.635.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.000) seconds
+Test Suite 'Selected tests' passed at 2026-12-31 09:19:41.635.
+	 Executed 0 tests, with 0 failures (0 unexpected) in 0.000 (0.001) seconds
+2026-12-31 09:19:41.760 xcodebuild[80643:984319] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:19:41.760 xcodebuild[80643:984319] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:19:41.762 xcodebuild[80643:984319] [MT] IDESchemeActionSDKRecord: operatingSystemBuild = <DVTBuildVersion 24A94232>, error = invalidDigitCount(94232).
+2026-12-31 09:19:42.173 xcodebuild[80643:984319] [MT] IDETestOperationsObserverDebug: 682.865 elapsed -- Testing started completed.
+2026-12-31 09:19:42.173 xcodebuild[80643:984319] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2026-12-31 09:19:42.173 xcodebuild[80643:984319] [MT] IDETestOperationsObserverDebug: 682.865 sec, +682.865 sec -- end
+
+Test session results, code coverage, and logs:
+	/Users/runner/work/filemanager-ipad/filemanager-ipad/build/Tour.xcresult
+
+Failing tests:
+	PrivateVaultOwnerFlowsUITests.testTwoOwnerCreatedPrivateLibrariesKeepIdenticallyNamedNotesAndAlbumsSeparate()
+
+** TEST EXECUTE FAILED **
+
+Testing started
