@@ -1,0 +1,50 @@
+name: Host and fuzz verification
+on:
+  push:
+    branches-ignore: ['wip/**', 'screens/**', 'core/**', 'bench/**', 'ipa/**']
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: Host checks to run
+        type: choice
+        default: all
+        options: [all, host-package, downloads, downloads-retry, package, package-retry, package-scale, repeatmovie, browserjs, shieldjs, tooling]
+permissions:
+  contents: read
+concurrency:
+  group: host-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  host-checks:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          apt-get update && apt-get install -y python3 python3-pip clang curl ffmpeg
+          curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs
+          python3 -m pip install --break-system-packages tree-sitter tree-sitter-swift -r WindowsRecovery/requirements.txt
+      - name: Simulator build-sharing contract
+        run: python3 Tests/Host/SimulatorPipelineProbe.py
+      - name: Selected host checks
+        env:
+          CHECK_SCOPE: ${{ inputs.scope || 'all' }}
+        run: |
+          case "$CHECK_SCOPE" in
+            all) python3 scripts/check.py --require-all ;;
+            host-package) python3 scripts/check.py --require-all --only host,package ;;
+            downloads) python3 Tests/Host/host_runner_tests.py && python3 scripts/host-swift-check.py --only downloads --jobs 3 --part-timeout 300 ;;
+            downloads-retry)
+              status=0
+              for part in saving center engine; do
+                python3 scripts/host-swift-check.py --only downloads --part "$part" --jobs 3 --part-timeout 300 || status=1
+              done
+              exit "$status"
+              ;;
+            package-retry) python3 scripts/host-swift-check.py --only tests --part "LibraryOperationsTests|OperationSupportTests" --jobs 3 ;;
+            package-scale) FM_LARGE_LIBRARY=1 python3 scripts/host-swift-check.py --only tests --part testMoreThanHalfAMillionFilesAreListedSearchedAndCounted --jobs 3 ;;
+            package|repeatmovie|browserjs|shieldjs|tooling) python3 scripts/check.py --require-all --only "$CHECK_SCOPE" ;;
+            *) echo "Unknown host check scope" >&2; exit 2 ;;
+          esac
