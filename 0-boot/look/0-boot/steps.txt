@@ -1,0 +1,94 @@
+7516192768
+3
+[01:40:14 UTC] Built-in apps and services: 80 switched off, 22 frozen, System-wide memory free percentage: 83%
+[01:40:14 UTC] Mac: load { 70.00 53.36 23.87 }, System-wide memory free percentage: 83%
+[01:40:29 UTC] Mac: load { 54.83 50.83 23.48 }, System-wide memory free percentage: 84%
+[01:40:44 UTC] Mac: load { 42.84 48.37 23.09 }, System-wide memory free percentage: 84%
+[01:40:59 UTC] Mac: load { 33.50 46.03 22.69 }, System-wide memory free percentage: 84%
+[01:41:14 UTC] Mac: load { 26.08 43.78 22.30 }, System-wide memory free percentage: 84%
+[01:41:30 UTC] Mac: load { 20.38 41.65 21.91 }, System-wide memory free percentage: 84%
+[01:41:45 UTC] Mac: load { 16.02 39.64 21.54 }, System-wide memory free percentage: 84%
+[01:42:00 UTC] Mac: load { 12.87 37.78 21.19 }, System-wide memory free percentage: 84%
+[01:42:04 UTC] Starting the simulator AFB5081C-5C5C-4641-9D87-655A12D168E5
+Device already booted, nothing to do.
+
+[01:45:06 UTC] Started
+[01:45:12 UTC] Simulator: load { 202.55 102.35 50.33 }, System-wide memory free percentage: 67%
+[01:45:30 UTC] Simulator: load { 215.30 111.74 54.90 }, System-wide memory free percentage: 67%
+[01:45:53 UTC] Simulator: load { 230.91 121.95 59.88 }, System-wide memory free percentage: 67%
+[01:46:12 UTC] Simulator: load { 260.49 137.35 67.22 }, System-wide memory free percentage: 66%
+[01:46:27 UTC] Simulator: load { 271.82 146.02 71.54 }, System-wide memory free percentage: 66%
+[01:46:42 UTC] Simulator: load { 246.78 146.65 73.07 }, System-wide memory free percentage: 66%
+[01:46:57 UTC] Simulator: load { 228.82 147.62 74.70 }, System-wide memory free percentage: 65%
+[01:47:14 UTC] Simulator: load { 220.17 149.66 76.70 }, System-wide memory free percentage: 64%
+[01:47:36 UTC] Simulator: load { 227.56 155.70 80.55 }, System-wide memory free percentage: 64%
+[01:47:54 UTC] Simulator: load { 258.74 167.61 86.57 }, System-wide memory free percentage: 62%
+[01:48:15 UTC] Simulator: load { 284.26 179.29 92.64 }, System-wide memory free percentage: 58%
+[01:48:44 UTC] Simulator: load { 304.48 190.63 98.72 }, System-wide memory free percentage: 53%
+[01:49:19 UTC] Simulator: load { 343.19 212.94 110.56 }, System-wide memory free percentage: 21%
+[01:49:34 UTC] Simulator: load { 334.85 221.74 116.71 }, System-wide memory free percentage: 60%
+[01:49:50 UTC] Simulator: load { 303.70 220.39 118.06 }, System-wide memory free percentage: 61%
+[01:50:05 UTC] Simulator: load { 279.20 219.11 119.40 }, System-wide memory free percentage: 62%
+[01:50:20 UTC] Simulator: load { 241.28 213.65 119.20 }, System-wide memory free percentage: 62%
+[01:50:35 UTC] Simulator: load { 210.40 208.22 118.91 }, System-wide memory free percentage: 62%
+[01:50:51 UTC] Simulator: load { 188.91 203.56 118.81 }, System-wide memory free percentage: 62%
+[01:51:06 UTC] Simulator: load { 164.93 197.55 118.15 }, System-wide memory free percentage: 62%
+[01:51:21 UTC] Simulator: load { 132.18 188.04 116.58 }, System-wide memory free percentage: 63%
+[01:51:36 UTC] Simulator: load { 110.56 180.55 115.16 }, System-wide memory free percentage: 62%
+[01:51:51 UTC] Simulator: load { 89.35 172.47 113.42 }, System-wide memory free percentage: 62%
+[01:52:06 UTC] Simulator: load { 72.31 164.66 111.67 }, System-wide memory free percentage: 62%
+[01:52:21 UTC] Simulator: load { 57.64 156.88 109.82 }, System-wide memory free percentage: 62%
+[01:52:37 UTC] Simulator: load { 46.20 149.50 108.01 }, System-wide memory free percentage: 62%
+[01:52:52 UTC] Simulator: load { 38.20 142.67 106.29 }, System-wide memory free percentage: 62%
+[01:53:07 UTC] Simulator: load { 39.53 137.77 105.18 }, System-wide memory free percentage: 62%
+[01:53:22 UTC] Simulator: load { 32.27 131.34 103.45 }, System-wide memory free percentage: 62%
+[01:53:37 UTC] Simulator: load { 25.82 125.06 101.70 }, System-wide memory free percentage: 62%
+[01:53:52 UTC] Simulator: load { 23.33 119.63 100.17 }, System-wide memory free percentage: 62%
+[01:54:08 UTC] Simulator: load { 21.18 114.44 98.65 }, System-wide memory free percentage: 62%
+[01:54:23 UTC] Simulator: load { 21.61 109.97 97.34 }, System-wide memory free percentage: 62%
+[01:54:38 UTC] Simulator: load { 17.24 104.68 95.67 }, System-wide memory free percentage: 62%
+[01:54:53 UTC] Simulator: load { 14.20 99.73 94.06 }, System-wide memory free percentage: 62%
+Detected file type from extension: PNG
+Note: No display specified. Defaulting to display: 519E18B6-51CF-4190-AB1F-C74134A7D1A8 (screenID: 1, name: LCD)
+Wrote screenshot to: /Users/runner/work/filemanager-ipad/filemanager-ipad/build/look/0-boot/empty.png
+[01:54:57 UTC] Picture of the home screen: ready
+01:45:44 ended widgets
+01:45:57 froze chronod 4365
+01:45:59 froze amsengagementd 4442
+01:46:01 froze maild 4483
+01:46:01 froze icloudmailagent 4887
+01:46:01 froze homed 4398
+01:46:02 froze remindd 4281
+01:46:02 froze suggestd 5074
+01:46:02 froze spotlightknowledged.updater 4739
+01:46:03 froze photoanalysisd 4612
+01:46:04 froze siriactionsd 4367
+01:46:04 froze siriinferenced 4517
+01:46:05 froze calaccessd 4530
+01:46:06 froze fitcored 4480
+01:46:06 froze gamed 4503
+01:46:14 ended widgets
+01:47:05 froze promotedcontentd 7367
+01:47:45 froze GradientPosterExtension 9102
+01:47:45 froze CollectionsPoster 9107
+01:50:59 froze MessagesActionExtension 15228
+  0.6 304176 SpringBoard
+  0.0 231264 Spotlight
+  0.0 219408 PosterBoard
+  0.0 203040 nanotimekitcompaniond
+  0.0 196112 SafariLinkExtension
+  0.0 193584 WidgetRenderer_Default
+  0.0 193072 MercuryPosterExtension
+  0.0 182464 DockFolderViewService
+  0.0 180480 Family
+  0.0 176480 PridePosterExtension
+  0.0 176144 assistantd
+  0.1 173424 sharingd
+  0.0 170560 InputUI
+  0.0 168576 PhotosPosterProvider
+  0.0 166848 ImagePlaygroundPosterExtension
+  0.0 162400 CalendarIntentsExtension
+  0.0 161856 donotdisturbd
+  0.0 161776 ScreenTimeAgent
+  0.0 161168 EmojiPosterExtension
+  0.0 160176 chronod
