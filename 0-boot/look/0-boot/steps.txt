@@ -1,0 +1,72 @@
+7516192768
+3
+[01:38:56 UTC] Built-in apps and services: 80 switched off, 6 frozen, System-wide memory free percentage: 83%
+[01:38:56 UTC] Mac: load { 71.48 25.77 9.99 }, System-wide memory free percentage: 83%
+[01:39:11 UTC] Mac: load { 60.72 24.97 9.89 }, System-wide memory free percentage: 83%
+[01:39:26 UTC] Mac: load { 47.41 23.78 9.73 }, System-wide memory free percentage: 83%
+[01:39:41 UTC] Mac: load { 37.11 22.66 9.57 }, System-wide memory free percentage: 83%
+[01:39:56 UTC] Mac: load { 28.97 21.57 9.41 }, System-wide memory free percentage: 83%
+[01:40:11 UTC] Mac: load { 22.69 20.54 9.26 }, System-wide memory free percentage: 84%
+[01:40:26 UTC] Mac: load { 17.73 19.55 9.10 }, System-wide memory free percentage: 84%
+[01:40:41 UTC] Mac: load { 13.87 18.61 8.95 }, System-wide memory free percentage: 84%
+[01:40:44 UTC] Starting the simulator AFB5081C-5C5C-4641-9D87-655A12D168E5
+	Finished
+
+[01:41:45 UTC] Started
+[01:41:53 UTC] Simulator: load { 93.25 38.42 16.99 }, System-wide memory free percentage: 70%
+[01:42:11 UTC] Simulator: load { 126.42 49.48 21.45 }, System-wide memory free percentage: 68%
+[01:42:27 UTC] Simulator: load { 142.02 56.72 24.52 }, System-wide memory free percentage: 67%
+[01:42:43 UTC] Simulator: load { 115.22 55.02 24.48 }, System-wide memory free percentage: 64%
+[01:42:58 UTC] Simulator: load { 91.29 52.69 24.19 }, System-wide memory free percentage: 64%
+[01:43:13 UTC] Simulator: load { 71.73 50.26 23.82 }, System-wide memory free percentage: 65%
+[01:43:28 UTC] Simulator: load { 56.29 47.90 23.44 }, System-wide memory free percentage: 65%
+[01:43:43 UTC] Simulator: load { 44.05 45.60 23.04 }, System-wide memory free percentage: 65%
+[01:43:58 UTC] Simulator: load { 34.64 43.44 22.67 }, System-wide memory free percentage: 65%
+[01:44:13 UTC] Simulator: load { 26.97 41.32 22.27 }, System-wide memory free percentage: 65%
+[01:44:28 UTC] Simulator: load { 21.34 39.37 21.91 }, System-wide memory free percentage: 65%
+[01:44:43 UTC] Simulator: load { 16.77 37.48 21.54 }, System-wide memory free percentage: 65%
+[01:44:59 UTC] Simulator: load { 13.55 35.75 21.20 }, System-wide memory free percentage: 65%
+Detected file type from extension: PNG
+Note: No display specified. Defaulting to display: D9A06E31-10A9-4CF8-9AE0-3462B6D2C9FC (screenID: 1, name: LCD)
+Wrote screenshot to: /Users/runner/work/filemanager-ipad/filemanager-ipad/build/look/0-boot/empty.png
+[01:45:01 UTC] Picture of the home screen: ready
+01:42:00 froze siriinferenced 3322
+01:42:06 froze fitcored 3328
+01:42:08 froze gamed 3300
+01:42:11 froze ImagePlaygroundPosterExtension 3412
+01:42:12 froze PridePosterExtension 3415
+01:42:12 froze PhotosPosterProvider 3362
+01:42:12 froze WeatherPoster 3424
+01:42:12 froze AegirPoster 3403
+01:42:12 froze EmojiPosterExtension 3379
+01:42:13 froze MercuryPosterExtension 3366
+01:42:13 froze ExtragalacticPoster 3380
+01:42:13 froze Unity2025Poster 3419
+01:42:13 froze UnityPoster 3387
+01:42:13 froze GradientPosterExtension 3370
+01:42:13 froze CollectionsPoster 3390
+01:42:14 froze amsengagementd 3453
+01:42:15 froze suggestd 3555
+01:42:21 froze spotlightknowledged.updater 3996
+01:42:27 froze promotedcontentd 4668
+01:42:38 froze calaccessd 5752
+  0.0 452736 SpringBoard
+  0.0 302784 PosterBoard
+  0.0 293584 sharingd
+  0.0 268768 assistant_service
+  0.0 267344 assistantd
+  0.0 256064 ScreenTimeAgent
+  0.0 234352 PridePosterExtension
+  0.0 232256 callservicesd
+  0.0 227040 homed
+  0.0 224528 PhotosPosterProvider
+  0.0 221888 ImagePlaygroundPosterExtension
+  0.0 215840 passd
+  0.0 208032 accountsd
+  0.0 206880 chronod
+  0.0 203264 WeatherPoster
+  0.0 196960 EmojiPosterExtension
+  0.0 195504 AegirPoster
+  0.0 192624 InputUI
+  0.0 189488 UnityPoster
+  0.0 189376 MercuryPosterExtension
