@@ -1,0 +1,14 @@
+Fri Jan  1 02:32:06 UTC 2027
+starting the simulator
+ 2:32  up 54 mins, 1 user, load averages: 7.04 7.81 14.60
+System-wide memory free percentage: 62%
+ 46.3   7136 sysmond
+  8.1   9456 diskarbitrationd
+  8.0  20256 diagnosticd
+  7.1  14624 launchd
+  4.6   7136 diagnosticd
+  4.0  68992 apsd
+  0.0 161856 donotdisturbd
+  0.0 161776 ScreenTimeAgent
+  0.0 161168 EmojiPosterExtension
+  0.0 160176 chronod
