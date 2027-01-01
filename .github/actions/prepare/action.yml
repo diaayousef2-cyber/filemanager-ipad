@@ -1,0 +1,47 @@
+name: Prepare the Xcode project
+inputs:
+  test-only:
+    description: Select Xcode without rebuilding dependencies for archived simulator products
+    required: false
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Select and verify Xcode 27
+      shell: bash
+      run: |
+        # Read the whole response: an early-closing grep pipe can abort Apple's tool.
+        version=$(xcodebuild -version) || version=
+        if ! grep -Eq '^Xcode 27(\.|$)' <<< "$version"; then
+          latest=$(find /Applications -maxdepth 1 -name 'Xcode_27*.app' | sort -V | tail -1)
+          test -n "$latest"
+          sudo xcode-select -s "$latest"
+          version=$(xcodebuild -version)
+        fi
+        printf '%s\n' "$version"
+        xcrun --sdk iphoneos --show-sdk-version | grep -E '^27\.'
+        xcrun --sdk iphonesimulator --show-sdk-version | grep -E '^27\.'
+    - name: Build tools
+      if: inputs['test-only'] != 'true'
+      shell: bash
+      run: |
+        export HOMEBREW_NO_AUTO_UPDATE=1
+        for tool in xcodegen cmake ninja; do command -v "$tool" >/dev/null || brew install "$tool"; done
+    - uses: actions/cache@v4
+      if: inputs['test-only'] != 'true'
+      with:
+        path: build/Dependencies
+        key: native-deps-xcode27-${{ runner.arch }}-${{ hashFiles('scripts/prepare-archives.py', 'Extractor/scripts/prepare-python.py', 'Extractor/versions.json', 'Tests/ArchiveFuzz.c') }}
+    - uses: actions/cache@v4
+      if: inputs['test-only'] != 'true'
+      with:
+        path: build/DerivedData/SourcePackages
+        key: swift-packages-xcode27-${{ runner.arch }}-${{ hashFiles('project.yml', '**/Package.resolved') }}
+        restore-keys: swift-packages-xcode27-${{ runner.arch }}-
+    - name: Archive library and project
+      if: inputs['test-only'] != 'true'
+      shell: bash
+      run: |
+        python3 scripts/prepare-archives.py --no-fuzz
+        python3 Extractor/scripts/prepare-python.py
+        xcodegen generate
