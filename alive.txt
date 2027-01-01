@@ -1,0 +1,14 @@
+Fri Jan  1 02:31:55 UTC 2027
+starting the simulator
+ 2:31  up 54 mins, 1 user, load averages: 4.46 5.10 5.33
+System-wide memory free percentage: 66%
+ 20.3  33328 diagnosticd
+ 12.8   4608 diagnosticd
+ 12.4  91136 apsd
+ 12.3   4256 sysmond
+  3.9  11488 git-remote-https
+  1.7  62416 trustd
+  0.0 195504 AegirPoster
+  0.0 192624 InputUI
+  0.0 189488 UnityPoster
+  0.0 189376 MercuryPosterExtension
