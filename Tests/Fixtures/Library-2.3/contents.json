@@ -1,0 +1,67 @@
+{
+  "albums" : [
+    "Favourites of 2024",
+    "Empty"
+  ],
+  "browser" : {
+    "history" : "{\"part\":\"history\"}",
+    "library" : "{\"part\":\"library\"}",
+    "sessions" : "{\"part\":\"sessions\"}",
+    "websiteData" : "{\"part\":\"websiteData\"}"
+  },
+  "documents" : {
+    "Incoming\/one.txt" : "cbe21f7acd86b68c4de3a1e73af3c86981c411963c187670ffd715391f92a458",
+    "Incoming\/two.bin" : "192116bc82ccb88136459735246edaaa246761083c6790a9211afaa9a15571b6"
+  },
+  "groups" : [
+
+  ],
+  "main" : {
+    "Notes 猫.txt" : {
+      "deleted" : false,
+      "sha256" : "ebfa015966891a400bf353bdf8ef30444a71b1751e2808ef6c014db34d168d85"
+    },
+    "Trips" : {
+      "deleted" : false,
+      "note" : "All of them"
+    },
+    "Trips\/clip.mov" : {
+      "deleted" : false,
+      "note" : "At the lake",
+      "sha256" : "ee83c914f0a571d69935582816f9c05de40e99e86190e39c4641aed470764bb4",
+      "thumbnail" : "AQIB35F0\/x6SQwC4lSY6LwKGaAAAAAAAAPA\/AAAAAAAADEAMAAAAAAAAANA\/AAAAAAAAAAAAAAAAAADgPwAAAAAAAPA\/"
+    },
+    "Trips\/Été 2024" : {
+      "deleted" : false
+    },
+    "Trips\/Été 2024\/Sunset.HEIC" : {
+      "deleted" : false,
+      "sha256" : "48ca4893a84ffa402a7bacb068dc881b4f104b26bf9a1864544ed99fadcde56d",
+      "thumbnail" : "AQEAWyrBFqACQ9qgmssYEHBxSAAAAAAAAAAAAAAAAAAAAAABAA=="
+    },
+    "Work" : {
+      "deleted" : false
+    },
+    "Work\/deleted.pdf" : {
+      "deleted" : true,
+      "sha256" : "e1b37ca4c8d1b8103309c07a8cdd186a6dfc8b92802084680b65a28fa94796c5"
+    },
+    "Work\/empty.bin" : {
+      "deleted" : false,
+      "sha256" : "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "ordered" : 2,
+  "passcode" : "2468",
+  "positions" : 1,
+  "second" : {
+    "Box" : {
+      "deleted" : false
+    },
+    "Box\/groceries.txt" : {
+      "deleted" : false,
+      "sha256" : "8825e76530f87ff5c737b3254c6936bc0a90bba3a10a91bbba739268208d378a"
+    }
+  },
+  "secondPasscode" : "80241"
+}
