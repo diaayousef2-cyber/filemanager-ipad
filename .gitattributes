@@ -1,0 +1,9 @@
+*.dat binary
+*.png binary
+*.ts binary
+*.m4s binary
+*.mp4 binary
+*.bin binary
+*.sh text eol=lf
+*.webm binary
+Tests/Fixtures/Streams/smooth/** binary
