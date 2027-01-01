@@ -1,0 +1,21 @@
+name: Core tests on macOS 26
+# Only the core package: it runs on the Mac itself and needs no iPadOS SDK. The IPA is always built with Xcode 27.
+on:
+  push:
+    branches: ['core/**']
+permissions:
+  contents: read
+concurrency:
+  group: core-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  core:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: sw_vers; xcodebuild -version; swift --version
+      - name: All core tests
+        env:
+          FM_RECOVERY_FIXTURE_PATH: ${{ runner.temp }}/fm-native-${{ github.run_id }}-${{ github.run_attempt }}
+        run: swift test --package-path Packages/FileManagerCore
